@@ -3,6 +3,7 @@ const { analyzeWebPage } = require('./webAnalyzerService');
 const { EnvironmentSecret, SystemProfile, UseCase, UserStory } = require('../models');
 
 const locatorActions = new Set(['click', 'fill', 'select', 'check', 'uncheck', 'press', 'assertText', 'assertVisible', 'assertCount']);
+const valueActions = new Set(['select', 'press', 'assertText']);
 const navigationActions = new Set(['goto', 'assertUrl']);
 const interactions = new Set(['click', 'fill', 'select', 'check', 'uncheck', 'press']);
 const assertions = new Set(['assertText', 'assertVisible', 'assertUrl', 'assertCount']);
@@ -24,7 +25,7 @@ function resolveDraftSteps(steps, controls, routes, references, approvedValues =
     if (value.startsWith('$') && !references.includes(value)) return [];
     if (action === 'fill' && element.type === 'password' &&
       !(value.startsWith('$secret:') && references.includes(value)) && !approvedValues.includes(value)) return [];
-    if (action === 'assertText' && !value.trim()) return [];
+    if (valueActions.has(action) && !value.trim()) return [];
     if (action === 'assertCount' && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))) return [];
     if (element?.type === 'document' && action !== 'assertText') return [];
     if (action === 'goto' || action === 'assertUrl') currentRoute = value;
@@ -68,7 +69,13 @@ async function draftAutomationSteps(testCase, runtime, userId, engine) {
     const route = new URL(snapshot.finalUrl).pathname;
     const controlsOnPage = [...snapshot.page.inputs, ...snapshot.page.buttons, ...snapshot.page.links]
       .filter((item) => !item.disabled)
-      .map(({ locator, cssLocator, label, text, type }) => ({ route, locator: engine === 'Playwright' ? locator : cssLocator ? { strategy: 'css', value: cssLocator } : null, label: label || text, type }))
+      .map(({ locator, cssLocator, label, text, type, options }) => ({
+        route,
+        locator: engine === 'Playwright' && (!cssLocator || !['checkbox', 'radio', 'email', 'search', 'number'].includes(type)) ? locator : cssLocator,
+        label: label || text,
+        type,
+        options: options?.filter((option) => !option.disabled).map(({ label: optionLabel, value }) => ({ label: optionLabel, value })),
+      }))
       .filter((item) => item.locator)
       .slice(0, 60);
     return [...controlsOnPage, { route, locator: { strategy: 'css', value: 'body' }, label: 'Visible page text (assertText only)', type: 'document' }];

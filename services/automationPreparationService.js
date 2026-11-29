@@ -26,7 +26,6 @@ async function resolvePreparation({ environment, input, engine, testCase, projec
   const actor = String(useCase?.actor || '').trim();
   const matchedRole = profile?.roles?.find((item) => String(item.name || '').toLowerCase() === actor.toLowerCase());
   const inheritedRole = /^(guest|khách|anonymous)$/iu.test(actor) ? 'guest' : matchedRole?.name;
-
   const role = input.role || inheritedRole || 'guest';
 
   const loginProfile = role === 'guest' ? null : environment.loginProfiles?.find(

@@ -25,6 +25,7 @@ import AgileIssuesPage from '@/features/issues/AgileIssuesPage'
 import TestReportsPage from '@/features/reports/TestReportsPage'
 import AutomationOperationsPage from '@/features/automation/AutomationOperationsPageV2'
 import TestScriptLibraryPage from '@/features/automation/TestScriptLibraryPage'
+import ResultsTriagePage from '@/features/e2e/ResultsTriagePage'
 import { authApi } from '@/api/client'
 import { useAuthStore } from '@/store/authStore'
 import { useThemeStore } from '@/store/themeStore'
@@ -88,6 +89,7 @@ export default function App() {
         <Route path="test-scripts" element={<TestScriptLibraryPage />} />
         <Route path="bugs" element={<BugTrackingPage />} />
         <Route path="reports" element={<TestReportsPage />} />
+        <Route path="results" element={<ResultsTriagePage />} />
         <Route path="automation-operations" element={<AutomationOperationsPage />} />
         <Route path="gamification" element={<GamificationPage />} />
         <Route path="settings" element={<SettingsPage />} />

@@ -217,7 +217,7 @@ export default function KanbanBoardPage({ embeddedProject = '' }) {
 
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-[#191a1f]">
           <div className="mb-3"><p className="text-sm font-bold text-slate-900 dark:text-white">Phương thức mặc định</p><p className="mt-1 text-xs text-slate-500">Chọn cách thực thi chung; bạn vẫn có thể ghi đè cho từng Test Case.</p></div>
-          <div className="grid gap-3 sm:grid-cols-3">{[
+          <div className="grid gap-3 sm:grid-cols-2">{[
             { id: 'Manual', title: 'Manual', text: `${manualReadyCount}/${selected.length} case có thể chạy thủ công`, icon: UserRound, tone: 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300' },
             { id: 'Automation', title: 'Automation', text: `${automationReadyCount}/${selected.length} case có script sẵn sàng`, icon: Bot, tone: 'bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300' },
             { id: 'Manual', title: 'Manual', text: 'Tự chia theo readiness, vẫn được ghi đè từng case', icon: Layers3, tone: 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300' },

@@ -83,8 +83,9 @@ async function syncTestExecution(run, result) {
   if (!run.testExecution) return;
   const execution = await TestExecution.findOne({ _id: run.testExecution, automationRun: run._id }).select('testRun');
   if (!execution) return;
+  const timing = run.result ? await AutomationResult.findById(run.result).select('duration').lean() : null;
   await TestExecution.updateOne({ _id: execution._id, automationRun: run._id, qaVerdict: null }, {
-    result, executedAt: new Date(), executedBy: run.requestedBy,
+    result, executedAt: new Date(), executedBy: run.requestedBy, ...(timing ? { duration: Math.round(timing.duration / 60) / 1000 } : {}),
   });
   await recalculateRun(execution.testRun);
 }
@@ -138,11 +139,13 @@ async function createAutomationRun({ scriptId, environmentId, profileId, userId,
   if (script.codeHash && script.codeHash !== approvedCodeHash) throw new AppError('Nội dung script không khớp bản đã được phê duyệt.', 409);
   const run = await AutomationRun.create({ project: script.project, testCase: script.testCase, script: script._id, scriptRevision: script.revision || 1, scriptRoot: script.rootScript || script._id, profile: profile._id, environment: environment._id, commitSha: environment.repository?.commitSha, targetUrl: environment.targetUrl, engine: script.engine, requestedBy: userId, dataset, fixture, matrix, dataRow, groupId, schedule, triggeredBy, testExecution: execution?._id, approvedCodeHash, executionTarget, trial });
   if (execution) {
-    const linked = await TestExecution.updateOne({ _id: execution._id, automationRun: execution.automationRun || null }, { automationRun: run._id, automationScript: script._id });
+    const linked = await TestExecution.updateOne({ _id: execution._id, automationRun: execution.automationRun || null }, { automationRun: run._id, automationScript: script._id, qaVerdict: null, qaReviewedAt: null, qaReviewedBy: null, qaAutomationRun: null, triage: null, result: 'NotRun' });
     if (!linked.matchedCount) {
       await run.deleteOne();
       throw new AppError('Test Case vừa được đưa vào lượt chạy khác.', 409);
     }
+    await TestRun.updateOne({ _id: execution.testRun }, { $set: { 'completionReview.reviewedAt': null } });
+    await recalculateRun(execution.testRun);
   }
   let job;
   try {
@@ -208,7 +211,7 @@ async function executeAutomationRun(runId, progress = async () => {}) {
     const volume = process.env.RUNNER_STORAGE_VOLUME;
     const workingDir = '/workspace';
     const command = profile.command.map((part) => part.replace(/cd \/workspace\b/g, 'cd "$WORKSPACE_DIR"').replace(/--outputdir \/workspace\/results/g, '--outputdir "$WORKSPACE_DIR/results"'));
-    if (showBrowser) command[2] = command[2].replace('&& node ', '&& xvfb-run -a node ');
+    if (showBrowser) command[2] = command[2].replace('&& node ', '&& xvfb-run -a -s "-screen 0 1920x1080x24 -nolisten tcp" node ');
     const cypressShell = run.engine === 'Cypress' && command[0] === 'sh' && command[1] === '-lc';
     container = await docker.createContainer({ Image: profile.image, ...(cypressShell ? { Entrypoint: ['/bin/sh', '-lc'], Cmd: [command[2]] } : { Cmd: command }), Labels: { 'etms.automation.run': String(run._id) }, Env: [...Object.entries(sessionVariables).map(([name, value]) => name + "=" + value), `TARGET_URL=${prepared?.entryPath || environment.targetUrl}`, `CYPRESS_TARGET_URL=${prepared?.entryPath || environment.targetUrl}`, `SCRIPT_FILE=${script.filename}`, `WORKSPACE_DIR=${workingDir}`, ...(['Selenium', 'RobotFramework'].includes(run.engine) ? [`SELENIUM_REMOTE_URL=http://${seleniumHost}:4444/wd/hub`] : []), ...(run.engine === 'WebdriverIO' ? [`SELENIUM_HOST=${seleniumHost}`] : [])], WorkingDir: workingDir, HostConfig: { AutoRemove: false, ...(volume ? { Mounts: [{ Type: 'volume', Source: volume, Target: '/workspace', VolumeOptions: { Subpath: `multi-engine/${run._id}/attempt-${run.attempt}` } }] } : { Binds: [`${directory}:/workspace`] }), PidsLimit: 256, SecurityOpt: ['no-new-privileges'], CapDrop: ['ALL'], Memory: profile.resourceLimits.memoryMb * 1024 * 1024, NanoCpus: profile.resourceLimits.cpus * 1e9, ...(network ? { NetworkMode: network.id } : {}) } });
     await container.start(); run.status = 'Running'; await run.save(); await progress(45);

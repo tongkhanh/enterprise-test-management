@@ -58,9 +58,12 @@ class LiveReporter {
   onStepBegin(_test, _result, step) {
     if (!['pw:api', 'expect'].includes(step.category)) return;
     const title = String(step.title || '');
-    const action = title.match(/\b(goto|click|fill|press|check|uncheck|selectOption|hover|toBeVisible|toContainText|toHaveURL)\b/)?.[0] || (step.category === 'expect' ? 'assertion' : 'browser');
+    const method = step.category === 'expect'
+      ? title.match(/\bto[A-Z]\w*\b/)?.[0]
+      : title.match(/\b(goto|navigate|click|fill|press|check|uncheck|select(?:Option)?|hover)\b/i)?.[0]?.toLowerCase();
+    const action = { navigate: 'goto', selectoption: 'selectOption' }[method] || method || (step.category === 'expect' ? 'assertion' : 'browser');
     // Show the locator expression, but never the argument supplied to fill/press/selectOption.
-    const locator = title.match(/(?:getByRole|getByLabel|getByPlaceholder|getByTestId|getByText|locator)\([^)]{1,160}\)/)?.[0] || '';
+    const locator = [...title.matchAll(/(?:getByRole|getByLabel|getByPlaceholder|getByTestId|getByText|locator)\([^)]{1,160}\)/g)].at(-1)?.[0] || '';
     this.state.currentAction = { action, locator, status: 'Running' };
     this.update(locator ? `${action} · ${locator}` : action === 'assertion' ? 'Đang kiểm tra assertion' : `Đang thực hiện ${action}`);
   }
