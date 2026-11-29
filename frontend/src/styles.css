@@ -54,6 +54,38 @@
 .board-workspace .glass-card::before, .board-workspace .glass-card::after, .board-workspace .card-scene { display: none; }
 .board-workspace .glass-card { backdrop-filter: none; background: white; }
 .dark .board-workspace .glass-card { background: #17181d; }
+.automation-workspace .glass-card::before, .automation-workspace .glass-card::after, .automation-workspace .card-scene { display: none; }
+.automation-ops > header { background: linear-gradient(110deg,#dbeafe,#e9d5ff 58%,#d1fae5); border-color:#b7c7ed; }
+.automation-ops .ops-panel { --ops-accent:#475569; background:#edf2f7; border-color:#cbd5e1; box-shadow:0 8px 24px -20px #334155; }
+.automation-ops .ops-panel h2 { border-left:4px solid var(--ops-accent); padding-left:.7rem; }
+.automation-ops-data > .grid > .ops-panel:first-child { --ops-accent:#7c3aed; background:#eee9fb; border-color:#cbbdf0; }
+.automation-ops-data > .grid > .ops-panel:last-child { --ops-accent:#0891b2; background:#e2f1f6; border-color:#a9d7e6; }
+.automation-ops-schedule > .grid > .ops-panel:first-child { --ops-accent:#059669; background:#def3ee; border-color:#9ed7c9; }
+.automation-ops-schedule > .grid > .ops-panel:last-child { --ops-accent:#d97706; background:#fff0d8; border-color:#e8c88f; }
+.automation-ops-flaky .ops-panel { --ops-accent:#e11d48; background:#f8e9ea; border-color:#e6bdc0; }
+.automation-ops-trace .ops-panel { --ops-accent:#4f46e5; background:#e9edfa; border-color:#bbc9ed; }
+.automation-ops-monitor .ops-panel { --ops-accent:#0e7490; background:#e5eff2; border-color:#b1cfd8; }
+.automation-ops .ops-control { background:#f7f5fb; border-color:#b8c2d4; color:#172033; }
+.automation-ops-data > .grid > .ops-panel:last-child .ops-control { background:#f0f9fb; }
+.automation-ops-schedule > .grid > .ops-panel:first-child .ops-control { background:#f0fbf7; }
+.automation-ops-schedule > .grid > .ops-panel:last-child .ops-control { background:#fff8eb; }
+.automation-ops .ops-panel .text-slate-400 { color:#475569; }
+.automation-ops .ops-panel .text-slate-300 { color:#334155; }
+.automation-ops .ops-panel .bg-slate-800 { background:#dfe8ef; }
+.automation-ops .ops-panel .bg-slate-900 { background:#f0f4f8; }
+.automation-ops .ops-panel .border-slate-700 { border-color:#b5c4d3; }
+.automation-ops .ops-panel .border-slate-600 { border-color:#94a3b8; }
+.automation-ops .ops-panel .text-emerald-300 { color:#047857; }
+.automation-ops .ops-panel .text-amber-300 { color:#92400e; }
+.automation-workspace { width: min(100%, 1120px); margin-inline: auto; }
+.automation-workspace .glass-card { backdrop-filter: none; transform: none; }
+.automation-workspace .glass-card:hover { transform: none; }
+.automation-workspace .automation-roadmap { background: linear-gradient(135deg, rgba(238,242,255,.96), rgba(240,249,255,.9))!important; }
+.automation-workspace .automation-environment { background: linear-gradient(135deg, rgba(239,246,255,.96), rgba(236,254,255,.88))!important; }
+.automation-workspace .automation-script { background: linear-gradient(135deg, rgba(245,243,255,.96), rgba(250,245,255,.9))!important; }
+.dark .automation-workspace .automation-roadmap,
+.dark .automation-workspace .automation-environment,
+.dark .automation-workspace .automation-script { background: #17181d!important; }
 .planning-workspace .glass-card::before, .planning-workspace .glass-card::after, .planning-workspace .card-scene { display: none; }
 .planning-workspace .glass-card { backdrop-filter: none; transform: none; }
 .planning-workspace .glass-card:hover { transform: none; box-shadow: 0 18px 45px -32px rgba(30, 41, 59, .45); }

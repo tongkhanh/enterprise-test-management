@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -7,6 +7,7 @@ import { automationLabApi, bugApi, executionApi } from "@/api/client";
 import { Badge, Button, Card, Input, Select, Textarea } from "@/components/ui";
 import RemoteManualBrowser from "./RemoteManualBrowser";
 import AutomationLiveView from "./AutomationLiveView";
+import { groupScriptRevisions, scriptMatchesCase, scriptMatchesEnvironment } from "@/features/automation/scriptSelection";
 
 const activeStatuses = new Set(["Queued", "Preparing", "Running", "Collecting"]);
 
@@ -14,6 +15,8 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
   const mode = execution.executionMode || run.executionMode || (execution.automationRun ? "Automation" : "Manual");
   const [manualOpen, setManualOpen] = useState(false);
   const [automationOpen, setAutomationOpen] = useState(false);
+  const [automationWindow, setAutomationWindow] = useState(null);
+  const automationWindowRef = useRef(null);
   const [split, setSplit] = useState(40);
   const [closing, setClosing] = useState(false);
   useEffect(() => {
@@ -21,6 +24,9 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
     const previous = document.body.style.overflow; document.body.style.overflow = 'hidden';
     return () => { document.body.style.overflow = previous; };
   }, [manualOpen, automationOpen]);
+  useEffect(() => () => {
+    if (automationWindowRef.current && !automationWindowRef.current.closed) automationWindowRef.current.close();
+  }, []);
   const [script, setScript] = useState("");
   const [dataset, setDataset] = useState("");
   const [fixture, setFixture] = useState("");
@@ -36,13 +42,13 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
   const runnerActive = activeStatuses.has(runner?.status);
   const runnerResult = jobs.find((job) => job._id === runner?.result);
   const evidence = Object.values(runnerResult?.artifacts || {}).flat().filter((item) => item?.url?.startsWith("/api/v1/execution-artifacts/"));
-  const options = scripts.filter((item) =>
-    item.testCase === testCase?._id &&
-    (!item.runtimeUrl || item.runtimeUrl === execution.runtimeUrl) &&
-    (!testCase?.e2e?.systemProfile || item.sourceCaseUpdatedAt === testCase.updatedAt),
-  );
+  const scriptGroups = groupScriptRevisions(scripts);
+  const engineOptions = [...new Set(scripts.filter((item) => item.testCase === testCase?._id).map((item) => item.engine))];
+  const eligibleScripts = engineOptions.flatMap((engine) => scriptGroups.get(`${testCase?._id}:${engine}`)?.approved || [])
+    .filter((item) => scriptMatchesCase(item, testCase) && scriptMatchesEnvironment(item, execution.runtimeUrl));
   const boundScript = execution.automationScript?._id || execution.automationScript;
-  const selectedScript = options.find((item) => item._id === script)?._id || options.find((item) => item._id === boundScript)?._id || options[0]?._id || "";
+  const boundEngine = scripts.find((item) => item._id === boundScript)?.engine;
+  const selectedScript = eligibleScripts.find((item) => item._id === script)?._id || eligibleScripts.find((item) => item.engine === boundEngine)?._id || eligibleScripts[0]?._id || "";
   const planReady = run.testPlan.kind !== "ExecutionPlan" || run.testPlan.approvalStatus === "Approved";
   const params = new URLSearchParams({ project, run: run._id, testCase: testCase?._id || "" });
   if (profile) params.set("profile", profile);
@@ -63,9 +69,29 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
   });
   const start = useMutation({
     mutationFn: () => executionApi.executeScript(execution._id, { scriptId: selectedScript, dataset: dataset || undefined, fixture: readyFixtures.some((item) => item._id === fixture) ? fixture : undefined }),
-    onSuccess: () => { setAutomationOpen(true); preflight.refetch(); refresh(); toast.success("Đã xếp hàng script được duyệt"); },
+    onSuccess: () => { if (!automationWindowRef.current || automationWindowRef.current.closed) setAutomationOpen(true); preflight.refetch(); refresh(); toast.success("Đã xếp hàng script được duyệt"); },
     onError: (error) => toast.error(error.message),
   });
+
+  const openAutomationWindow = () => {
+    if (automationWindowRef.current && !automationWindowRef.current.closed) {
+      automationWindowRef.current.focus();
+      return automationWindowRef.current;
+    }
+    const popup = window.open('', `etms-automation-${execution._id}`, 'popup=yes,width=1440,height=900,resizable=yes,scrollbars=no');
+    if (!popup) return null;
+    popup.document.title = `Automation · ${testCase?.title || 'Test Case'}`;
+    popup.document.documentElement.className = document.documentElement.className;
+    popup.document.body.className = 'm-0 h-screen overflow-hidden bg-slate-950';
+    popup.document.body.innerHTML = '<div class="grid h-screen place-items-center bg-slate-950 text-sm text-slate-200">Đang khởi tạo trình duyệt Automation…</div>';
+    document.querySelectorAll('link[rel="stylesheet"], style').forEach((node) => popup.document.head.appendChild(node.cloneNode(true)));
+    popup.document.body.innerHTML = '';
+    const closed = () => { automationWindowRef.current = null; setAutomationWindow(null); };
+    popup.addEventListener('beforeunload', closed, { once: true });
+    automationWindowRef.current = popup;
+    setAutomationWindow(popup);
+    return popup;
+  };
   const logBug = useMutation({
     mutationFn: () => bugApi.create({ ...bug, title: bug.title.trim(), description: bug.description.trim(), project, testExecution: execution._id, approvalStatus: "PendingApproval", environment: execution.runtimeUrl || "", attachments: (execution.evidence || []).map((url) => ({ fileName: decodeURIComponent(url.split('/').at(-1)), fileUrl: url, fileType: "Evidence" })) }),
     onSuccess: () => { setShowBug(false); setBug({ title: "", description: "", stepsToReproduce: "", expectedResult: "", actualResult: "", anomalyType: "ProductBug", severity: "Major", priority: "Medium", jiraRequested: false }); refresh(); toast.success("Đã tạo Bug nháp để triage và phê duyệt"); },
@@ -109,15 +135,15 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
           <label className="block">
             <span className="label">Script đã duyệt</span>
             <Select value={selectedScript} onChange={(event) => setScript(event.target.value)}>
-              {!options.length && <option value="">Chưa có script phù hợp</option>}
-              {options.map((item) => <option key={item._id} value={item._id}>{item.engine} · {item.filename}</option>)}
+              {!eligibleScripts.length && <option value="">Chưa có script phù hợp</option>}
+              {eligibleScripts.map((item) => <option key={item._id} value={item._id}>{item.engine} · revision {item.revision || 1} · {item.filename}</option>)}
             </Select>
           </label>
           {!!datasets.data?.length && <label className="block"><span className="label">Dataset</span><Select value={dataset} onChange={(event) => setDataset(event.target.value)}><option value="">Không dùng dataset</option>{datasets.data.map((item) => <option key={item._id} value={item._id}>{item.name}</option>)}</Select></label>}
           {!!readyFixtures.length && <label className="block"><span className="label">Fixture</span><Select value={fixture} onChange={(event) => setFixture(event.target.value)}><option value="">Không dùng fixture</option>{readyFixtures.map((item) => <option key={item._id} value={item._id}>{item.name}</option>)}</Select></label>}
           {!planReady && <p className="text-sm text-amber-700">QA Manager cần duyệt Execution Plan trước khi chạy.</p>}
           {!execution.environmentId && <p className="text-sm text-amber-700">Hãy gắn Test Environment Ready cho Automation.</p>}
-          <Button disabled={!selectedScript || !execution.environmentId || !planReady || !preflight.data?.ready || runnerActive || start.isPending} onClick={() => start.mutate()}>{runner ? 'Retest bằng script đã duyệt' : 'Chạy script đã duyệt'}</Button>
+          <Button disabled={!selectedScript || !execution.environmentId || !planReady || !preflight.data?.ready || runnerActive || start.isPending} onClick={() => { const popup = openAutomationWindow(); if (!popup) toast.error('Trình duyệt đã chặn cửa sổ Automation. Hãy cho phép pop-up cho localhost rồi thử lại.'); start.mutate(); }}>{runner ? 'Retest và mở cửa sổ browser' : 'Chạy script và mở browser'}</Button>
           {runner && <Button variant="outline" onClick={() => setAutomationOpen(true)}>Theo dõi runner & lịch sử</Button>}
         </div>
       )}
@@ -152,12 +178,13 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
       </form>}
     </Card>
   );
-  if (automationOpen) return createPortal(<div role="dialog" aria-modal="true" aria-label="Không gian thực thi Automation" className="fixed inset-0 z-[100] flex flex-col bg-white dark:bg-slate-950"><header className="flex items-center justify-between gap-3 border-b p-3"><div><h2 className="font-semibold">Automation Test · {testCase?.title}</h2><p className="text-xs text-slate-500">Runner điều khiển trình duyệt; QA theo dõi kết quả, assertions và evidence.</p></div><Button variant="outline" onClick={() => setAutomationOpen(false)}>Quay lại Test Run</Button></header><div className="flex min-h-0 flex-1 flex-col md:flex-row"><div className="overflow-auto md:w-2/5">{card}</div><div className="min-h-80 min-w-0 flex-1"><AutomationLiveView executionId={execution._id} runner={runner} history={preflight.data?.history || []} /></div></div></div>, document.body);
-  if (!manualOpen) return card;
-  return createPortal(<div role="dialog" aria-modal="true" aria-label="Không gian thực thi Manual" className="fixed inset-0 z-[100] flex flex-col bg-white dark:bg-slate-950">
+  const detachedAutomation = automationWindow && !automationWindow.closed ? createPortal(<div className="flex h-screen min-h-0 flex-col bg-slate-950"><header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-700 bg-slate-900 px-4 py-3 text-white"><div><h1 className="font-bold">Automation Browser · {testCase?.title}</h1><p className="mt-0.5 text-xs text-slate-300">Cửa sổ theo dõi Chromium do Playwright điều khiển theo thời gian thực.</p></div><Button variant="outline" onClick={() => automationWindow.close()}>Đóng cửa sổ</Button></header><div className="min-h-0 flex-1"><AutomationLiveView executionId={execution._id} runner={runner} history={preflight.data?.history || []} /></div></div>, automationWindow.document.body) : null;
+  if (automationOpen) return <>{createPortal(<div role="dialog" aria-modal="true" aria-label="Không gian thực thi Automation" className="fixed inset-0 z-[100] flex flex-col bg-white dark:bg-slate-950"><header className="flex items-center justify-between gap-3 border-b p-3"><div><h2 className="font-semibold">Automation Test · {testCase?.title}</h2><p className="text-xs text-slate-500">Runner điều khiển trình duyệt; QA theo dõi kết quả, assertions và evidence.</p></div><Button variant="outline" onClick={() => setAutomationOpen(false)}>Quay lại Test Run</Button></header><div className="flex min-h-0 flex-1 flex-col md:flex-row"><div className="overflow-auto md:w-2/5">{card}</div><div className="min-h-80 min-w-0 flex-1"><AutomationLiveView executionId={execution._id} runner={runner} history={preflight.data?.history || []} /></div></div></div>, document.body)}{detachedAutomation}</>;
+  if (!manualOpen) return <>{card}{detachedAutomation}</>;
+  return <>{createPortal(<div role="dialog" aria-modal="true" aria-label="Không gian thực thi Manual" className="fixed inset-0 z-[100] flex flex-col bg-white dark:bg-slate-950">
     <header className="flex flex-wrap items-center justify-between gap-3 border-b p-3 dark:border-slate-800"><div><h2 className="font-semibold">Manual Test · {testCase?.title}</h2><p className="text-xs text-slate-500">Thao tác website bên phải, ghi nhận kết quả và evidence bên trái.</p></div><label className="flex items-center gap-2 text-xs">Độ rộng QA<input aria-label="Độ rộng bảng kết quả QA" type="range" min="30" max="65" value={split} onChange={(event) => setSplit(Number(event.target.value))} /></label><Button variant="ghost" title="Giữ phiên để tiếp tục; tự đóng sau 15 phút không thao tác" onClick={() => setManualOpen(false)}>Thu gọn</Button><Button variant="outline" disabled={closing} onClick={async () => { setClosing(true); try { await executionApi.endManualBrowser(execution._id); setManualOpen(false); } catch (error) { if ([404, 410].includes(error.status)) setManualOpen(false); else toast.error(error.message); } finally { setClosing(false); } }}>{closing ? 'Đang đóng…' : 'Kết thúc & quay lại Test Run'}</Button></header>
     <div className="flex min-h-0 flex-1 flex-col md:flex-row"><div className="min-h-48 overflow-auto border-r md:h-full" style={{ flex: `0 1 ${split}%` }}>{card}</div><div className="min-h-80 min-w-0 flex-1"><RemoteManualBrowser executionId={execution._id} onEvidence={refresh} /></div></div>
-  </div>, document.body);
+  </div>, document.body)}{detachedAutomation}</>;
 }
 
 export default function TestRunExecutionPanel({ runId, project, profile, onBindEnvironment }) {

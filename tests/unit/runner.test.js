@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { normalizeGitHubApiEndpoint } = require('../../services/integrationService');
-const { githubGitAuthConfig } = require('../../services/environmentService');
+const { githubGitAuthConfig, validateComposePolicy, healthUrl } = require('../../services/environmentService');
 const vm = require('node:vm');
 const { options } = require('../../services/automationScriptService');
 const { applyFixture } = require('../../services/automationResourcesService');
@@ -12,6 +12,13 @@ const { normalizeGeneratedUseCase, normalizeGeneratedStory, fallbackUseCases, fa
 const { isGeminiQuotaExhausted, parseJson } = require('../../services/aiService');
 const { exportArtifact, exportTestCases } = require('../../services/artifactExportService');
 const models = require('../../models');
+const { classifyExecutionFailure } = require('../../services/automationRunnerService')._test;
+test('automation failures stay separate from product assertion failures', () => {
+  assert.equal(classifyExecutionFailure({ automationAction: 'assertText' }), 'Failed');
+  assert.equal(classifyExecutionFailure({ automationAction: 'click' }), 'Error');
+  assert.equal(classifyExecutionFailure({ automationAction: 'fill' }), 'Error');
+  assert.equal(classifyExecutionFailure({ automationAction: 'assertVisible' }, true), 'Cancelled');
+});
 test('GitHub repository URLs are repaired to the GitHub API endpoint before verification', () => {
   const connection = { provider: 'GitHub', baseUrl: 'https://github.com/tongkhanh/foodrush.git', externalProjectKey: '' };
   normalizeGitHubApiEndpoint(connection);
@@ -25,6 +32,16 @@ test('GitHub clone authentication uses a temporary Basic header, not a credentia
   const config = githubGitAuthConfig('test-token');
   assert.equal(config, `http.extraHeader=Authorization: Basic ${Buffer.from('x-access-token:test-token').toString('base64')}`);
   assert.ok(!config.includes('github.com'));
+});
+test('Compose policy rejects host escalation and accepts named volumes', () => {
+  assert.equal(validateComposePolicy({ services: { web: { image: 'nginx', volumes: ['cache:/cache'] } } }), true);
+  assert.throws(() => validateComposePolicy({ services: { web: { privileged: true } } }), /privileged/);
+  assert.throws(() => validateComposePolicy({ services: { web: { volumes: ['/var/run/docker.sock:/var/run/docker.sock'] } } }), /host path|named volume/);
+  assert.throws(() => validateComposePolicy({ services: { web: { network_mode: 'host' } } }), /network_mode/);
+});
+test('environment health check uses the base URL or an explicit root path', () => {
+  assert.equal(healthUrl({ targetUrl: 'https://staging.example/foodrush/', healthCheckPath: '' }), 'https://staging.example/foodrush/');
+  assert.equal(healthUrl({ targetUrl: 'https://staging.example/foodrush/', healthCheckPath: '/health' }), 'https://staging.example/health');
 });
 test('generated standalone scripts parse; WDIO does not depend on testrunner globals', () => {
   const tc = { title: 'Generated', targetUrl: 'http://test', testSteps: [{ automationAction: 'assertVisible', locator: { value: '#login' } }, { automationAction: 'assertText', locator: { value: '#login' }, value: 'Login' }] };

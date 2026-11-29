@@ -505,7 +505,7 @@ const getRun = async (req, res) => {
     .populate('testCase', 'title testSteps generatedTestData priority type status e2e targetUrl updatedAt')
     .populate('executedBy', 'fullName')
     .populate('automationRun', 'status engine script result error')
-    .populate('automationScript', 'status engine filename sourceCaseUpdatedAt runtimeUrl')
+    .populate('automationScript', 'status engine filename revision sourceCaseUpdatedAt runtimeUrl')
     .sort('createdAt').lean();
   await Promise.all(executions.map(async (execution) => {
     let runtime;
@@ -520,8 +520,8 @@ const getRun = async (req, res) => {
     execution.environmentId = run.testEnvironment?._id || runtime?.environmentId || null;
   }));
   const scripts = await AutomationScript.find({
-    project: run.testPlan.project, status: 'Approved', testCase: { $in: executions.flatMap((execution) => execution.testCase ? [execution.testCase._id] : []) },
-  }).select('testCase engine filename runtimeUrl sourceCaseUpdatedAt').sort({ approvedAt: -1 }).lean();
+    project: run.testPlan.project, status: 'Approved', archivedAt: null, testCase: { $in: executions.flatMap((execution) => execution.testCase ? [execution.testCase._id] : []) },
+  }).select('testCase engine filename revision runtimeUrl sourceCaseUpdatedAt approvedAt').sort({ revision: -1, approvedAt: -1 }).lean();
   const automationJobs = await AutomationResult.find({ testRun: run._id })
     .select('suiteName status progress testCase testExecution duration artifacts failureAnalysis createdAt completedAt')
     .sort('createdAt');

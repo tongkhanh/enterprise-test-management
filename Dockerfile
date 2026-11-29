@@ -7,6 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 COPY package*.json ./
 RUN npm ci
 RUN npx playwright install --with-deps chromium firefox webkit
+RUN npm install --no-save typescript@5.9.3 && node -e "require('typescript')"
 COPY frontend/package*.json ./frontend/
 RUN npm --prefix frontend ci
 COPY . .

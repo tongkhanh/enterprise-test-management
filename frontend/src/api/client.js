@@ -494,13 +494,25 @@ export const automationLabApi = {
   updateEnvironment: (id, body) => api.patch(`/test-environments/${id}`, body).then(data),
   provision: (id) => api.post(`/test-environments/${id}/provision`).then(data),
   stop: (id) => api.post(`/test-environments/${id}/stop`).then(data),
-  scripts: (project) =>
-    api.get("/automation-scripts", { params: { project } }).then(data),
+  scripts: (project, options = {}) =>
+    api.get("/automation-scripts", { params: { project, ...options } }).then(data),
   generateScript: (body) => api.post("/automation-scripts", body, { timeout: 90000 }).then(data),
+  generateScriptsBulk: (body) => api.post('/automation-scripts/bulk-generate', body, { timeout: 300000 }).then(data),
+  checkScriptInputs: (body) => api.post('/automation-scripts/check-inputs', body, { timeout: 300000 }).then(data),
+  preparationProfiles: (project) => api.get('/automation-preparation/profiles', { params: { project } }).then(data),
+  createPreparationProfile: (body) => api.post('/automation-preparation/profiles', body).then(data),
+  saveLoginProfile: (id, body) => api.put(`/test-environments/${id}/login-profile`, body).then(data),
+  checkLoginProfile: (id, body) => api.post(`/test-environments/${id}/check-login`, body, { timeout: 90000 }).then(data),
+  inspectLoginPage: (id, loginPath) => api.post(`/test-environments/${id}/inspect-login`, { loginPath }, { timeout: 90000 }).then(data),
+  validateScriptsBulk: (body) => api.post('/automation-scripts/bulk-validate', body, { timeout: 300000 }).then(data),
+  reviewScriptsBulk: (body) => api.patch('/automation-scripts/bulk-review', body).then(data),
+  createBatch: (body) => api.post('/automation-batches', body).then(data),
   validateScript: (id, body = {}) =>
     api.post(`/automation-scripts/${id}/validate`, body).then(data),
   reviewScript: (id, body) =>
     api.patch(`/automation-scripts/${id}/review`, body).then(data),
+  archiveScript: (id) => api.patch(`/automation-scripts/${id}/archive`).then(data),
+  restoreScript: (id) => api.patch(`/automation-scripts/${id}/restore`).then(data),
   downloadScript: (id) =>
     api.get(`/automation-scripts/${id}/download`, { responseType: "blob" }),
   downloadEvidence: (url) =>
@@ -533,6 +545,8 @@ export const automationLabApi = {
       .then(data),
   environmentBuilds: (id) =>
     api.get(`/test-environments/${id}/builds`).then(data),
+  cancelEnvironmentBuild: (id, buildId) =>
+    api.post(`/test-environments/${id}/builds/${buildId}/cancel`).then(data),
   environmentSecrets: (id) =>
     api.get(`/test-environments/${id}/secrets`).then(data),
   upsertEnvironmentSecret: (id, body) =>
@@ -541,7 +555,10 @@ export const automationLabApi = {
     api.delete(`/test-environments/${id}/secrets/${secretId}`).then(data),
   runs: (project) =>
     api.get("/automation-runs", { params: { project } }).then(data),
+  desktopRunnerStatus: () => api.get('/desktop-runner/status').then(data),
   createRun: (body) => api.post("/automation-runs", body).then(data),
+  createTrial: (id) => api.post(`/automation-scripts/${id}/trial`).then(data),
+  cancelRun: (id) => api.post(`/automation-runs/${id}/cancel`).then(data),
   run: (id) => api.get(`/automation-runs/${id}`).then(data),
   runTestCase: (testCaseId, body) =>
     api.post(`/automation/run-test-case/${testCaseId}`, body).then(data),

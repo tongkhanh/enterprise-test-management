@@ -23,7 +23,8 @@ class LiveReporter {
   }
   onBegin() {
     this.state.status = 'Running'; this.update('Đang khởi chạy trình duyệt');
-    this.monitor = setInterval(() => this.connect().catch(() => {}), 500); this.monitor.unref();
+    this.connect().catch(() => {});
+    this.monitor = setInterval(() => this.connect().catch(() => {}), 150); this.monitor.unref();
   }
   async connect() {
     if (this.done || this.browser || this.connecting) return;
@@ -55,10 +56,19 @@ class LiveReporter {
   }
   onTestBegin() { this.expectFailed = false; this.update('Bắt đầu Test Case'); }
   onStepBegin(_test, _result, step) {
-    if (['pw:api', 'expect'].includes(step.category)) this.update(step.category === 'expect' ? 'Đang kiểm tra assertion' : `Đang thực hiện ${step.title.match(/^[\w.]+/)?.[0] || 'thao tác trình duyệt'}`);
+    if (!['pw:api', 'expect'].includes(step.category)) return;
+    const title = String(step.title || '');
+    const action = title.match(/\b(goto|click|fill|press|check|uncheck|selectOption|hover|toBeVisible|toContainText|toHaveURL)\b/)?.[0] || (step.category === 'expect' ? 'assertion' : 'browser');
+    // Show the locator expression, but never the argument supplied to fill/press/selectOption.
+    const locator = title.match(/(?:getByRole|getByLabel|getByPlaceholder|getByTestId|getByText|locator)\([^)]{1,160}\)/)?.[0] || '';
+    this.state.currentAction = { action, locator, status: 'Running' };
+    this.update(locator ? `${action} · ${locator}` : action === 'assertion' ? 'Đang kiểm tra assertion' : `Đang thực hiện ${action}`);
   }
   onStepEnd(_test, _result, step) {
-    if (step.category !== 'expect') return;
+    if (['pw:api', 'expect'].includes(step.category) && this.state.currentAction) {
+      this.state.currentAction = { ...this.state.currentAction, status: step.error ? 'Failed' : 'Passed' };
+    }
+    if (step.category !== 'expect') { if (step.category === 'pw:api') this.update(step.error ? 'Thao tác trình duyệt lỗi' : 'Đã hoàn tất thao tác'); return; }
     if (step.error) this.expectFailed = true;
     this.state.assertions.push({ number: this.state.assertions.length + 1, status: step.error ? 'Failed' : 'Passed', duration: step.duration });
     this.state.assertions = this.state.assertions.slice(-100); this.update(step.error ? 'Assertion không khớp' : 'Assertion đạt');

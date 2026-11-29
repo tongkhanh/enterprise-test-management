@@ -21,6 +21,8 @@ let activeCount = 0;
 let lastArtifactCleanup = 0;
 
 class CancelledError extends Error {}
+const assertionActions = new Set(['assertText', 'assertVisible', 'assertUrl']);
+const classifyExecutionFailure = (step, cancelled = false) => cancelled ? 'Cancelled' : assertionActions.has(step?.automationAction) ? 'Failed' : 'Error';
 
 const safeFilename = (value) => String(value).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 100);
 const artifactUrl = (jobId, name) => `/api/v1/automation-results/${jobId}/artifacts/${encodeURIComponent(name)}`;
@@ -140,7 +142,7 @@ const runE2eHook = async ({ hook, targetUrl, testData, label }) => {
 };
 
 const updateExecutionAndRun = async ({ result, status, stepResults, evidence, durationSeconds, errorMessage }) => {
-  const executionResult = status === 'Passed' ? 'Passed' : status === 'Cancelled' ? 'Skipped' : 'Failed';
+  const executionResult = status === 'Passed' ? 'Passed' : status === 'Cancelled' ? 'Skipped' : status === 'Error' ? 'Blocked' : 'Failed';
   await TestExecution.updateOne({ _id: result.testExecution, qaVerdict: null }, {
     result: executionResult,
     executedAt: new Date(),
@@ -165,7 +167,7 @@ const executeJob = async (jobId) => {
   const controller = { cancelled: false, browser: null };
   running.set(String(jobId), controller);
   const started = Date.now();
-  let stepResults = []; const consoleMessages = []; const pageErrors = []; const failedRequests = []; const httpErrors = [];
+  let stepResults = []; let activeStep = null; const consoleMessages = []; const pageErrors = []; const failedRequests = []; const httpErrors = [];
   const push = (array, item) => { if (array.length < 100) array.push(item); };
   try {
     let result = await AutomationResult.findById(jobId).select('+runtimeConfig');
@@ -218,12 +220,13 @@ const executeJob = async (jobId) => {
     await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
     for (let index = 0; index < testCase.testSteps.length; index += 1) {
       if (controller.cancelled) throw new CancelledError('Job đã được hủy.');
-      const step = testCase.testSteps[index]; const stepStarted = Date.now();
+      const step = testCase.testSteps[index]; const stepStarted = Date.now(); activeStep = step;
       try {
         const actualResult = await executeStep({ page, step, testData, targetUrl, trustedOrigin });
         stepResults.push({ stepNumber: index + 1, action: step.action, automationAction: step.automationAction, status: 'Passed', expectedResult: step.expectedResult, actualResult, durationMs: Date.now() - stepStarted });
       } catch (error) {
-        stepResults.push({ stepNumber: index + 1, action: step.action, automationAction: step.automationAction, status: 'Failed', expectedResult: step.expectedResult, actualResult: 'Bước kiểm thử không đạt.', error: redact(error.message), durationMs: Date.now() - stepStarted });
+        const isAssertion = assertionActions.has(step.automationAction);
+        stepResults.push({ stepNumber: index + 1, action: step.action, automationAction: step.automationAction, status: isAssertion ? 'Failed' : 'Error', expectedResult: step.expectedResult, actualResult: isAssertion ? 'Kết quả thực tế không khớp mong đợi.' : 'Automation không thực hiện được bước này.', error: redact(error.message), durationMs: Date.now() - stepStarted });
         throw error;
       } finally {
         await AutomationResult.findByIdAndUpdate(jobId, { currentStep: index + 1, progress: Math.max(1, Math.round(((index + 1) / testCase.testSteps.length) * 95)), stepResults });
@@ -248,9 +251,9 @@ const executeJob = async (jobId) => {
     const result = await AutomationResult.findById(jobId);
     if (!result) return;
     const cancelled = error instanceof CancelledError || controller.cancelled;
-    // Khi browser đã mở được, lỗi locator/assertion/navigation là lỗi kiểm thử (Failed).
-    // Chỉ lỗi khởi tạo browser hoặc hạ tầng runner mới được ghi là Error.
-    const status = cancelled ? 'Cancelled' : ((error instanceof AppError && error.statusCode === 422) || page ? 'Failed' : 'Error');
+    // Assertion không khớp là lỗi sản phẩm (Failed). Locator, thao tác, dữ liệu
+    // hoặc hạ tầng là Automation Error và phải Blocked thay vì tạo Product Bug.
+    const status = classifyExecutionFailure(activeStep, cancelled);
     const jobFolder = path.join(ARTIFACT_ROOT, safeFilename(jobId)); await fsp.mkdir(jobFolder, { recursive: true });
     const artifacts = {};
     if (page && !page.isClosed()) {
@@ -369,5 +372,5 @@ const getAutomationArtifact = async (jobId, name) => {
 module.exports = {
   createAutomationJob, enqueueAutomationJob, cancelAutomationJob,
   recoverInterruptedAutomationJobs, getAutomationArtifact,
-  _test: { resolveValue, locatorFromDefinition, executeStep },
+  _test: { resolveValue, locatorFromDefinition, executeStep, classifyExecutionFailure },
 };

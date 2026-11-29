@@ -1,7 +1,7 @@
 import { Link, useParams } from 'react-router-dom'
 import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, Bot, Bug, CheckSquare2, Columns3, FileBarChart, FileText, FolderKanban, PlayCircle, Settings2, UsersRound } from 'lucide-react'
+import { ArrowRight, Bot, Bug, CheckSquare2, Columns3, FileBarChart, FileCode2, FileText, FolderKanban, PlayCircle, Settings2, UsersRound } from 'lucide-react'
 import { workspaceApi } from '@/api/client'
 import { Badge, Button, Card, Skeleton } from '@/components/ui'
 import { EmptyState, PageHeader } from '@/components/common/PageKit'
@@ -15,6 +15,7 @@ const items = [
   ['Test Board', 'Cycle, backlog và Kanban execution.', '/board', Columns3, 'bg-emerald-100 text-emerald-700'],
   ['Automation Operations', 'Dataset, fixture, schedule, flaky và traceability.', '/automation-operations', Settings2, 'bg-indigo-100 text-indigo-700'],
   ['Automation Lab', 'Environment, runner và evidence.', '/automation', PlayCircle, 'bg-rose-100 text-rose-700'],
+  ['Thư viện Test Script', 'Tìm kiếm, revision, Validate, duyệt và lưu trữ script.', '/test-scripts', FileCode2, 'bg-purple-100 text-purple-700'],
   ['Bug Tracking', 'RCA, triage và Jira synchronization.', '/bugs', Bug, 'bg-orange-100 text-orange-700'],
   ['Test Reports', 'Duyệt và export báo cáo.', '/reports', FileBarChart, 'bg-cyan-100 text-cyan-700'],
 ]

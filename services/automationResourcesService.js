@@ -6,6 +6,7 @@ const { encryptCredential, decryptCredential } = require('./integrationCredentia
 const { normalizeMatrix } = require('./automationPolicyService');
 const { assertProjectAccess } = require('./projectAccessService');
 const { AppError } = require('../utils/http');
+const { isScriptCurrent } = require('./automationScriptService');
 
 async function checkResource(Model, id, project) {
   if (!id) return null;
@@ -13,8 +14,9 @@ async function checkResource(Model, id, project) {
   if (!item || String(item.project) !== String(project)) throw new AppError('Tài nguyên không thuộc Project.', 409);
   return item;
 }
-async function createBatch({ project, scripts, environment, dataset, fixture, matrix, user, schedule }) {
+async function createBatch({ project, scripts, environment, dataset, fixture, matrix, executionTarget = 'Docker', user, schedule }) {
   await assertProjectAccess(user, project, { permission: 'execution:execute' });
+  if (executionTarget !== 'Docker') throw new AppError('Automation chỉ chạy trên web.', 400);
   const env = await checkResource(TestEnvironment, environment, project);
   if (!env || env.status !== 'Ready') throw new AppError('Environment phải Ready.', 409);
   const data = await checkResource(Dataset, dataset, project);
@@ -22,10 +24,13 @@ async function createBatch({ project, scripts, environment, dataset, fixture, ma
   if (setup && String(setup.environment) !== String(environment)) throw new AppError('Fixture không thuộc Environment này.', 409);
   const targets = normalizeMatrix(matrix);
   if (!Array.isArray(scripts) || !scripts.length || scripts.length > 100) throw new AppError('Chọn 1–100 script.', 400);
-  const selected = await AutomationScript.find({ _id: { $in: scripts }, project, status: 'Approved' });
+  const selected = await AutomationScript.find({ _id: { $in: scripts }, project, status: 'Approved', archivedAt: null });
   if (selected.length !== new Set(scripts.map(String)).size) throw new AppError('Mọi script phải thuộc Project và đã Approved.', 409);
+  const caseEngines = selected.map((script) => `${script.testCase}:${script.engine}`);
+  if (new Set(caseEngines).size !== caseEngines.length) throw new AppError('Mỗi Test Case và engine chỉ chọn một revision trong một batch.', 409);
   const rowCount = data?.rowCount || 1;
-  if (selected.length * targets.length * rowCount > 500) throw new AppError('Một batch tối đa 500 jobs.', 400);
+  const jobCount = selected.reduce((total, script) => total + (script.preparation ? 1 : rowCount), 0) * targets.length;
+  if (jobCount > 500) throw new AppError('Một batch tối đa 500 jobs.', 400);
   const groupId = crypto.randomUUID(); const runs = [];
   for (const script of selected) for (const target of targets) if (script.engine !== 'Playwright' && (target.browser !== 'chromium' || target.device)) throw new AppError('Matrix mobile/Firefox/WebKit hiện yêu cầu Playwright.', 422);
   for (const script of selected) {
@@ -33,7 +38,14 @@ async function createBatch({ project, scripts, environment, dataset, fixture, ma
     if (tc?.quarantined) continue;
     for (const target of targets) {
       if (script.engine !== 'Playwright' && (target.browser !== 'chromium' || target.device)) throw new AppError('Matrix mobile/Firefox/WebKit hiện yêu cầu Playwright.', 422);
-      for (let dataRow = 0; dataRow < rowCount; dataRow += 1) runs.push(await require('./multiEngineRunnerService').createAutomationRun({ scriptId: script._id, environmentId: environment, userId: user._id, dataset, fixture, matrix: target, dataRow, groupId, schedule, triggeredBy: schedule ? 'Scheduled' : 'Manual' }));
+      const count = script.preparation ? 1 : rowCount;
+      for (let dataRow = 0; dataRow < count; dataRow += 1) {
+        runs.push(await require('./multiEngineRunnerService').createAutomationRun({
+          scriptId: script._id, environmentId: environment, userId: user._id,
+          dataset: script.preparation ? undefined : dataset, fixture: script.preparation ? undefined : fixture,
+          matrix: target, dataRow, groupId, schedule, preferLive: !schedule && target.browser === 'chromium', triggeredBy: schedule ? 'Scheduled' : 'Manual', executionTarget,
+        }));
+      }
     }
   }
   return { groupId, runs };
@@ -41,8 +53,12 @@ async function createBatch({ project, scripts, environment, dataset, fixture, ma
 async function runtimeData(run) {
   const dataset = run.dataset ? await Dataset.findById(run.dataset).select('+encryptedRows') : null;
   const rows = dataset ? JSON.parse(decryptCredential(dataset.encryptedRows)) : [{}];
+  const testCase = run.testCase ? await TestCase.findById(run.testCase).select('generatedTestData').lean() : null;
+  const defaults = Object.fromEntries(Object.entries(testCase?.generatedTestData || {}).filter(([key, value]) =>
+    /^[\w.-]+$/.test(key) && ['string', 'number', 'boolean'].includes(typeof value)
+  ));
   const secrets = await EnvironmentSecret.find({ environment: run.environment }).select('+valueCiphertext');
-  const values = { ...(rows[run.dataRow] || {}), ...Object.fromEntries(secrets.map((x) => [`secret:${x.name}`, decryptCredential(x.valueCiphertext)])) };
+  const values = { ...defaults, ...(rows[run.dataRow] || {}), ...Object.fromEntries(secrets.map((x) => [`secret:${x.name}`, decryptCredential(x.valueCiphertext)])) };
   for (const [key, value] of Object.entries(values)) if (typeof value === 'string' && value.startsWith('$secret:')) { const reference = value.slice(1); if (!(reference in values)) throw new AppError(`Secret chưa được cấu hình: ${reference}`, 422); values[key] = values[reference]; }
   return values;
 }
@@ -71,10 +87,28 @@ async function applyFixture(fixtureId, stage, targetUrl, values) {
 async function triggerSchedule(schedule, user) {
   await assertProjectAccess(user, schedule.project, { manage: true });
   const query = { project: schedule.project, status: 'Approved' };
-  if (schedule.scripts.length) query._id = { $in: schedule.scripts };
-  else if (schedule.suite) query.testCase = { $in: await TestCase.find({ testSuite: schedule.suite }).distinct('_id') };
+  let allowedPairs = null;
+  if (schedule.scripts.length) {
+    const selected = await AutomationScript.find({ _id: { $in: schedule.scripts }, project: schedule.project }).select('testCase engine');
+    allowedPairs = new Set(selected.map((script) => `${script.testCase}:${script.engine}`));
+    query.testCase = { $in: [...new Set(selected.map((script) => String(script.testCase)))] };
+  } else if (schedule.suite) query.testCase = { $in: await TestCase.find({ testSuite: schedule.suite }).distinct('_id') };
   if (schedule.cycle) { const { AgileIssue } = require('../models'); const caseIds = await AgileIssue.find({ project: schedule.project, cycle: schedule.cycle, approvalStatus: 'Approved', testCase: { $ne: null } }).distinct('testCase'); query.testCase = query.testCase ? { $in: query.testCase.$in.filter((id) => caseIds.some((c) => String(c) === String(id))) } : { $in: caseIds }; }
-  return createBatch({ project: schedule.project, scripts: await AutomationScript.find(query).distinct('_id'), environment: schedule.environment, dataset: schedule.dataset, fixture: schedule.fixture, matrix: schedule.matrix, user, schedule: schedule._id });
+  const environment = await TestEnvironment.findById(schedule.environment);
+  const candidates = await AutomationScript.find({ ...query, archivedAt: null })
+    .populate('testCase', 'status updatedAt e2e.systemProfile quarantined')
+    .sort({ revision: -1, approvedAt: -1 });
+  const latest = new Map();
+  for (const script of candidates) {
+    const testCase = script.testCase;
+    if (!testCase || testCase.quarantined || !isScriptCurrent(script, testCase)) continue;
+    if (script.runtimeUrl && script.runtimeUrl !== environment?.targetUrl) continue;
+    const key = `${testCase._id}:${script.engine}`;
+    if (allowedPairs && !allowedPairs.has(key)) continue;
+    if (!latest.has(key)) latest.set(key, script._id);
+  }
+  if (!latest.size) throw new AppError('Lịch chạy không có script đã duyệt còn khớp Test Case và Environment.', 409);
+  return createBatch({ project: schedule.project, scripts: [...latest.values()], environment: schedule.environment, dataset: schedule.dataset, fixture: schedule.fixture, matrix: schedule.matrix, user, schedule: schedule._id });
 }
 function initializeAutomationSchedules() {
   const tasks = new Map();

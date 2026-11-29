@@ -1,6 +1,6 @@
 const { AutomationScript, TestEnvironment, Project, TestCase, IntegrationConnection } = require('../models');
 const { AppError, send } = require('../utils/http');
-const { generateScript, validateScript } = require('../services/automationScriptService');
+const { generateScript, validateScript, validateScenarioCode, resolveAuthoredSteps, hashCode, isScriptCurrent, options: automationEngines } = require('../services/automationScriptService');
 const { dockerStatus, githubRequest, enqueueProvision, stopEnvironment } = require('../services/environmentService');
 const { assertProjectAccess } = require('../services/projectAccessService');
 const { assertWorkspaceAccess } = require('../services/workspaceAccessService');
@@ -10,6 +10,31 @@ const { assertGithubConnectionForProject } = require('../services/integrationSco
 
 async function access(req, projectId) {
   return (await assertProjectAccess(req.user, projectId)).project;
+}
+async function assertCurrentForApproval(script) {
+  const testCase = await TestCase.findById(script.testCase);
+  if (!testCase || !isScriptCurrent(script, testCase)) throw new AppError('Test Case đã thay đổi hoặc chưa được duyệt; hãy sinh và kiểm tra revision mới.', 409);
+  const { AutomationRun } = require('../models');
+  const environment = await TestEnvironment.findById(script.generationEnvironment);
+  if (script.preparation) {
+    const prepared = await require('../services/automationPreparationService').resolvePreparation({
+      environment, input: script.preparation, engine: script.engine, project: script.project,
+    });
+    if (prepared.inputHash !== script.preparation.inputHash) throw new AppError('Đầu vào đã thay đổi. Hãy sinh và chạy thử revision mới.', 409);
+  }
+  const trial = await AutomationRun.findOne({
+    script: script._id,
+    trial: true,
+    approvedCodeHash: hashCode(script.code),
+    environment: script.generationEnvironment,
+    targetUrl: script.runtimeUrl,
+    engine: script.engine,
+  }).sort({ createdAt: -1, _id: -1 }).select('status commitSha');
+  if (trial?.status !== 'Passed' || environment?.status !== 'Ready' ||
+      environment.targetUrl !== script.runtimeUrl ||
+      (trial.commitSha || '') !== (environment.repository?.commitSha || '')) {
+    throw new AppError('Chạy thử revision này trên Environment đã chọn và xác nhận kết quả Passed trước khi duyệt.', 409);
+  }
 }
 async function githubAccess(req) { const connection = await IntegrationConnection.findById(req.params.integrationId); if (!connection || connection.provider !== 'GitHub') throw new AppError('GitHub integration không tồn tại.', 404); await assertWorkspaceAccess(req.user, connection.workspace, { permission: 'integration:read' }); }
 const runtimeNames = new Set(['Dockerfile', 'compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml']);
@@ -24,6 +49,14 @@ const normalizeStaticTargetUrl = (value) => {
     throw new AppError('Target URL không đúng định dạng.', 400);
   }
 };
+const environmentStages = new Set(['Local', 'Development', 'Staging', 'Production']);
+const normalizeHealth = (body = {}) => {
+  const healthCheckPath = String(body.healthCheckPath || '').trim();
+  if (healthCheckPath && !healthCheckPath.startsWith('/')) throw new AppError('Health-check path phải để trống hoặc bắt đầu bằng /.', 400);
+  const healthExpectedStatus = Number(body.healthExpectedStatus || 200);
+  if (!Number.isInteger(healthExpectedStatus) || healthExpectedStatus < 100 || healthExpectedStatus > 599) throw new AppError('HTTP status mong đợi phải từ 100 đến 599.', 400);
+  return { healthCheckPath, healthExpectedStatus, healthExpectedText: String(body.healthExpectedText || '').trim().slice(0, 500) };
+};
 const findRuntimeFiles = async (integrationId, owner, repo, ref = 'HEAD') => {
   const tree = await githubRequest(integrationId, `/repos/${owner}/${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`);
   const files = (tree.tree || []).filter((item) => runtimeNames.has(item.path.split('/').pop())).map((item) => ({ path: item.path, type: item.path.toLowerCase().includes('compose') ? 'Compose' : 'Dockerfile', sha: item.sha }));
@@ -34,13 +67,20 @@ const findRuntimeFiles = async (integrationId, owner, repo, ref = 'HEAD') => {
 const listScripts = async (req, res) => {
   if (!req.query.project) throw new AppError('project là bắt buộc.', 400);
   await access(req, req.query.project);
-  send(res, await AutomationScript.find({ project: req.query.project }).populate('testCase', 'title status').populate('createdBy', 'fullName').sort('-createdAt').limit(100));
+  const query = { project: req.query.project };
+  if (req.query.includeArchived !== 'true') query.archivedAt = null;
+  const scripts = await AutomationScript.find(query)
+    .populate('testCase', 'testCaseId title status updatedAt testSteps e2e.systemProfile e2e.routeCoverage')
+    .populate('generationEnvironment', 'name status targetUrl')
+    .populate('createdBy approvedBy archivedBy', 'fullName email')
+    .sort('-createdAt').limit(500).lean();
+  send(res, scripts.map((script) => ({ ...script, scenarioIssues: validateScenarioCode({ code: script.code, engine: script.engine, testCase: script.testCase, preparation: script.preparation }) })));
 };
 const createScript = async (req, res) => {
   const testCase = await TestCase.findById(req.body.testCase).populate('testSuite', 'project');
   if (!testCase) throw new AppError('Test Case không tồn tại.', 404);
   await access(req, testCase.testSuite.project);
-  const script = await generateScript({ testCaseId: req.body.testCase, engine: req.body.engine, userId: req.user._id });
+  const script = await generateScript({ testCaseId: req.body.testCase, engine: req.body.engine, environmentId: req.body.environment, userId: req.user._id, preparation: req.body.environment ? (req.body.preparation || {}) : undefined });
   send(res, script, 201);
 };
 const downloadScript = async (req, res) => {
@@ -48,8 +88,196 @@ const downloadScript = async (req, res) => {
   if (!script) throw new AppError('Script không tồn tại.', 404);
   await access(req, script.project); res.setHeader('Content-Type', 'text/plain; charset=utf-8'); res.setHeader('Content-Disposition', `attachment; filename="${script.filename}"`); res.send(script.code);
 };
-const validate = async (req, res) => { const script = await AutomationScript.findById(req.params.id); if (!script) throw new AppError('Script không tồn tại.', 404); await access(req, script.project); if (typeof req.body.code === 'string') script.code = req.body.code; send(res, await validateScript(script)); };
-const reviewScript = async (req, res) => { const script = await AutomationScript.findById(req.params.id); if (!script) throw new AppError('Script không tồn tại.', 404); await access(req, script.project); if (!['Approved', 'Rejected'].includes(req.body.status)) throw new AppError('status phải là Approved hoặc Rejected.', 400); if (req.body.status === 'Approved' && script.status !== 'Validated') throw new AppError('Script phải Validate thành công trước khi duyệt.', 409); if (req.body.status === 'Rejected' && !String(req.body.reviewNote || '').trim()) throw new AppError('Cần nhập lý do từ chối.', 400); script.status = req.body.status; script.reviewNote = String(req.body.reviewNote || '').trim().slice(0, 2000); script.approvedBy = req.body.status === 'Approved' ? req.user._id : null; script.approvedAt = req.body.status === 'Approved' ? new Date() : null; await script.save(); send(res, script); };
+const validate = async (req, res) => {
+  let script = await AutomationScript.findById(req.params.id); if (!script) throw new AppError('Script không tồn tại.', 404);
+  await access(req, script.project);
+  if (script.archivedAt) throw new AppError('Script đã lưu trữ. Hãy khôi phục trước khi Validate.', 409);
+  const nextCode = typeof req.body.code === 'string' ? req.body.code : script.code;
+  if (['Approved', 'Rejected'].includes(script.status) && hashCode(nextCode) !== hashCode(script.code)) {
+    const rootScript = script.rootScript || script._id;
+    const latest = await AutomationScript.findOne({ rootScript }).sort('-revision').select('revision');
+    script = await AutomationScript.create({ project: script.project, testCase: script.testCase, sourceCaseUpdatedAt: script.sourceCaseUpdatedAt, generationEnvironment: script.generationEnvironment, runtimeUrl: script.runtimeUrl, preparation: script.preparation, engine: script.engine, language: script.language, filename: script.filename, code: nextCode, codeHash: hashCode(nextCode), rootScript, supersedes: script._id, revision: (latest?.revision || script.revision || 1) + 1, status: 'Generated', createdBy: req.user._id });
+  } else script.code = nextCode;
+  send(res, await validateScript(script));
+};
+const reviewScript = async (req, res) => { const script = await AutomationScript.findById(req.params.id); if (!script) throw new AppError('Script không tồn tại.', 404); await access(req, script.project); if (script.archivedAt) throw new AppError('Script đã lưu trữ. Hãy khôi phục trước khi duyệt.', 409); if (script.status === 'Approved') throw new AppError('Revision đã duyệt là bất biến. Hãy tạo revision mới để thay đổi.', 409); if (!['Approved', 'Rejected'].includes(req.body.status)) throw new AppError('status phải là Approved hoặc Rejected.', 400); if (req.body.status === 'Approved' && script.status !== 'Validated') throw new AppError('Script phải Validate thành công trước khi duyệt.', 409); if (req.body.status === 'Rejected' && !String(req.body.reviewNote || '').trim()) throw new AppError('Cần nhập lý do từ chối.', 400); if (req.body.status === 'Approved') await assertCurrentForApproval(script); script.status = req.body.status; script.codeHash = hashCode(script.code); script.reviewNote = String(req.body.reviewNote || '').trim().slice(0, 2000); script.approvedBy = req.body.status === 'Approved' ? req.user._id : null; script.approvedAt = req.body.status === 'Approved' ? new Date() : null; await script.save(); send(res, script); };
+
+const setScriptArchive = async (req, res, archived) => {
+  const script = await AutomationScript.findById(req.params.id);
+  if (!script) throw new AppError('Script không tồn tại.', 404);
+  await access(req, script.project);
+  const root = script.rootScript || script._id;
+  const family = { project: script.project, $or: [{ _id: root }, { rootScript: root }] };
+  const update = archived
+    ? { archivedAt: new Date(), archivedBy: req.user._id }
+    : { archivedAt: null, archivedBy: null };
+  const result = await AutomationScript.updateMany(family, { $set: update });
+  send(res, { rootScript: root, archived, updated: result.modifiedCount });
+};
+const archiveScript = async (req, res) => setScriptArchive(req, res, true);
+const restoreScript = async (req, res) => setScriptArchive(req, res, false);
+
+const uniqueIds = (value, field) => {
+  if (!Array.isArray(value) || !value.length) throw new AppError(`${field} phải là danh sách không rỗng.`, 400);
+  const ids = [...new Set(value.map(String).filter(Boolean))];
+  if (ids.length > 50) throw new AppError(`Mỗi lần chỉ xử lý tối đa 50 ${field}.`, 400);
+  return ids;
+};
+const summarize = (items) => ({ total: items.length, succeeded: items.filter((item) => item.ok).length, failed: items.filter((item) => !item.ok).length });
+const runBulk = async (ids, worker, key) => {
+  const results = [];
+  for (const id of ids) {
+    try { results.push({ [key]: id, ok: true, value: await worker(id) }); }
+    catch (error) { results.push({ [key]: id, ok: false, error: error.message || 'Không thể xử lý.' }); }
+  }
+  return { summary: summarize(results), items: results };
+};
+const bulkGenerate = async (req, res) => {
+  if (!req.body.environment) throw new AppError('Hãy chọn Environment Ready dùng để phân tích giao diện.', 400);
+  const ids = uniqueIds(req.body.testCases, 'Test Case');
+  const engine = Object.hasOwn(automationEngines, req.body.engine) ? req.body.engine : 'Playwright';
+  const result = await runBulk(ids, async (id) => {
+    const testCase = await TestCase.findById(id).populate('testSuite', 'project');
+    if (!testCase) throw new AppError('Test Case không tồn tại.', 404);
+    if (!testCase.testSuite?.project) throw new AppError('Test Case chưa thuộc Test Suite hợp lệ.', 409);
+    await access(req, testCase.testSuite.project);
+    if (req.body.project && String(testCase.testSuite.project) !== String(req.body.project)) throw new AppError('Test Case không thuộc Project đang chọn.', 400);
+    const preparation = { ...req.body.preparation?.cases?.[id], systemProfile: req.body.preparation?.systemProfile };
+    return generateScript({ testCaseId: id, engine, environmentId: req.body.environment, userId: req.user._id, preparation });
+  }, 'testCase');
+  send(res, result, result.summary.failed ? 207 : 201);
+};
+const checkInputs = async (req, res) => {
+  const { resolvePreparation } = require('../services/automationPreparationService');
+  const { project, environment, engine, preparation = {} } = req.body;
+  await access(req, project);
+  if (!environment || !Object.hasOwn(automationEngines, engine)) throw new AppError('Chọn Environment Ready và engine.', 422);
+  const env = await TestEnvironment.findOne({ _id: environment, project });
+  if (require('../services/foodRushDashboardScript').isOriginalFoodRushUrl(env?.targetUrl)) throw new AppError('Chọn FoodRush Sandbox để kiểm thử.', 422);
+  const ids = uniqueIds(req.body.testCases, 'Test Case');
+  const verified = new Map();
+  send(res, await runBulk(ids, async (id) => {
+    const testCase = await TestCase.findById(id).populate('testSuite', 'project');
+    if (String(testCase?.testSuite?.project) !== String(project) || !['Approved', 'Active'].includes(testCase.status)) {
+      throw new AppError('Test Case chưa được duyệt hoặc chưa thuộc Project.', 422);
+    }
+    const input = { ...preparation.cases?.[id], systemProfile: preparation.systemProfile };
+    const resolved = await resolvePreparation({ environment: env, input, engine, testCase, project });
+    resolveAuthoredSteps(input.steps, testCase, resolved.entryPath);
+    const key = JSON.stringify([resolved.systemProfile, resolved.role, resolved.entryPath]);
+    if (!verified.has(key)) {
+      verified.set(key, (async () => {
+        const login = await require('../services/automationPreparationService').loginConfiguration(env._id, resolved.loginProfile);
+        await require('../services/webAnalyzerService').analyzeWebPage({ targetUrl: resolved.entryPath, login, sessionOnly: true });
+      })());
+    }
+    await verified.get(key);
+    return { role: resolved.role, entryPath: resolved.entryPath };
+  }, 'testCase'));
+};
+
+const preparationProfiles = async (req, res) => {
+  const { SystemProfile } = require('../models');
+  await access(req, req.query.project);
+  send(res, await SystemProfile.find({ project: req.query.project, status: { $ne: 'Archived' } }).select('name roles status').sort('name'));
+};
+
+const createPreparationProfile = async (req, res) => {
+  const { SystemProfile } = require('../models');
+  await access(req, req.body.project);
+  const name = String(req.body.name || '').trim();
+  const roles = [...new Set((Array.isArray(req.body.roles) ? req.body.roles : []).map((role) => String(role.name || '').trim()))];
+  if (!name || name.length > 200 || roles.length > 20 || roles.some((role) => !role || role.length > 100 || /^guest$/i.test(role))) throw new AppError('Kiểm tra tên hệ thống và tên các vai trò.', 422);
+  send(res, await SystemProfile.create({
+    project: req.body.project, name, roles: roles.map((role) => ({ name: role })), mode: 'SystemProfile', status: 'Ready',
+    workflow: { status: 'Paused', lastStep: 'runtime' }, createdBy: req.user._id,
+  }), 201);
+};
+
+const configureLogin = async (req, res) => {
+  const { systemProfileFor, sameOriginUrl } = require('../services/automationPreparationService');
+  const environment = await TestEnvironment.findById(req.params.id);
+  if (!environment) throw new AppError('Environment không tồn tại.', 404);
+  await access(req, environment.project);
+  const profile = await systemProfileFor(environment.project, req.body.systemProfile);
+  const login = { systemProfile: profile._id, role: String(req.body.role || '').trim() };
+  if (!profile.roles?.some((item) => item.name === login.role) || login.role === 'guest') throw new AppError('Chọn vai trò trong System Profile.', 422);
+  for (const key of ['loginPath', 'successPath', 'usernameSelector', 'passwordSelector', 'submitSelector', 'successSelector', 'usernameSecret', 'passwordSecret']) {
+    login[key] = String(req.body[key] || '').trim();
+    if (!login[key] || login[key].length > 500) throw new AppError('Điền đầy đủ hồ sơ đăng nhập.', 422);
+  }
+  login.loginPath = sameOriginUrl(login.loginPath, environment.targetUrl).href;
+  login.successPath = sameOriginUrl(login.successPath, environment.targetUrl).href;
+  if (![login.usernameSecret, login.passwordSecret].every((name) => /^[A-Z][A-Z0-9_]{0,63}$/.test(name))) throw new AppError('Chọn tên secret đã lưu trong Environment.', 422);
+  const existing = environment.loginProfiles.findIndex((item) => String(item.systemProfile) === String(profile._id) && item.role === login.role);
+  if (existing < 0) environment.loginProfiles.push(login);
+  else environment.loginProfiles.set(existing, login);
+  await environment.save();
+  send(res, environment.loginProfiles);
+};
+
+const checkLogin = async (req, res) => {
+  const { resolvePreparation, loginConfiguration } = require('../services/automationPreparationService');
+  const env = await TestEnvironment.findById(req.params.id);
+  if (!env) throw new AppError('Environment không tồn tại.', 404);
+  await access(req, env.project);
+  if (require('../services/foodRushDashboardScript').isOriginalFoodRushUrl(env.targetUrl)) throw new AppError('Chọn FoodRush Sandbox để kiểm thử.', 422);
+  const { loginProfile } = await resolvePreparation({ environment: env, input: req.body, engine: 'Playwright', project: env.project });
+  if (!loginProfile) throw new AppError('Chọn hồ sơ đăng nhập cần kiểm tra.', 422);
+  const login = await loginConfiguration(env._id, loginProfile);
+  await require('../services/webAnalyzerService').analyzeWebPage({ targetUrl: env.targetUrl, login, sessionOnly: true });
+  send(res, { verified: true });
+};
+const inspectLogin = async (req, res) => {
+  const { sameOriginUrl } = require('../services/automationPreparationService');
+  const env = await TestEnvironment.findById(req.params.id);
+  if (!env) throw new AppError('Environment không tồn tại.', 404);
+  await access(req, env.project);
+  const url = sameOriginUrl(req.body.loginPath, env.targetUrl);
+  if (require('../services/foodRushDashboardScript').isOriginalFoodRushUrl(url.href)) throw new AppError('Chọn FoodRush Sandbox để kiểm thử.', 422);
+  const { page, finalUrl } = await require('../services/webAnalyzerService').analyzeWebPage({
+    targetUrl: url.href, artifactNamespace: String(req.user._id),
+  });
+  sameOriginUrl(finalUrl, env.targetUrl);
+  const controls = [...page.inputs, ...page.buttons].filter((item) => !item.disabled && item.cssLocator)
+    .map((item) => ({ selector: item.cssLocator, label: item.label || item.text || item.cssLocator, type: item.type }));
+  send(res, controls);
+};
+const bulkValidate = async (req, res) => {
+  const ids = uniqueIds(req.body.scripts, 'script');
+  const result = await runBulk(ids, async (id) => {
+    const script = await AutomationScript.findById(id);
+    if (!script) throw new AppError('Script không tồn tại.', 404);
+    await access(req, script.project);
+    if (script.archivedAt) throw new AppError('Script đã lưu trữ.', 409);
+    if (req.body.project && String(script.project) !== String(req.body.project)) throw new AppError('Script không thuộc Project đang chọn.', 400);
+    return validateScript(script);
+  }, 'script');
+  send(res, result, result.summary.failed ? 207 : 200);
+};
+const bulkReview = async (req, res) => {
+  const ids = uniqueIds(req.body.scripts, 'script');
+  if (!['Approved', 'Rejected'].includes(req.body.status)) throw new AppError('status phải là Approved hoặc Rejected.', 400);
+  const note = String(req.body.reviewNote || '').trim().slice(0, 2000);
+  if (req.body.status === 'Rejected' && !note) throw new AppError('Cần nhập lý do từ chối.', 400);
+  const result = await runBulk(ids, async (id) => {
+    const script = await AutomationScript.findById(id);
+    if (!script) throw new AppError('Script không tồn tại.', 404);
+    await access(req, script.project);
+    if (script.archivedAt) throw new AppError('Script đã lưu trữ.', 409);
+    if (req.body.project && String(script.project) !== String(req.body.project)) throw new AppError('Script không thuộc Project đang chọn.', 400);
+    if (req.body.status === 'Approved' && script.status !== 'Validated') throw new AppError('Chỉ script đã Validate thành công mới được duyệt.', 409);
+    if (script.status === 'Approved') throw new AppError('Revision đã duyệt là bất biến. Hãy tạo revision mới để thay đổi.', 409);
+    if (req.body.status === 'Approved') await assertCurrentForApproval(script);
+    script.status = req.body.status;
+    script.codeHash = hashCode(script.code);
+    script.reviewNote = note;
+    script.approvedBy = req.body.status === 'Approved' ? req.user._id : null;
+    script.approvedAt = req.body.status === 'Approved' ? new Date() : null;
+    return script.save();
+  }, 'script');
+  send(res, result, result.summary.failed ? 207 : 200);
+};
 const listEnvironments = async (req, res) => {
   if (!req.query.project) throw new AppError('project là bắt buộc.', 400);
   await access(req, req.query.project);
@@ -81,7 +309,8 @@ const createEnvironment = async (req, res) => {
     docker = { dockerfile, context, containerPort: Number(req.body.docker?.containerPort || 3000) };
   }
   const targetUrl = req.body.kind === 'StaticUrl' ? normalizeStaticTargetUrl(req.body.targetUrl) : '';
-  const env = await TestEnvironment.create({ project: req.body.project, name: req.body.name, kind: req.body.kind, targetUrl, integration: req.body.integration || null, repository, docker, healthCheckPath: req.body.healthCheckPath || '/', expiresAt: req.body.expiresAt || null, autoBuildOnPush: req.body.autoBuildOnPush !== false, autoBuildOnPullRequest: req.body.autoBuildOnPullRequest !== false, autoRetest: Boolean(req.body.autoRetest), autoAnalyze: req.body.autoAnalyze !== false, createdBy: req.user._id });
+  const stage = environmentStages.has(req.body.stage) ? req.body.stage : 'Staging';
+  const env = await TestEnvironment.create({ project: req.body.project, name: req.body.name, kind: req.body.kind, stage, targetUrl, integration: req.body.integration || null, repository, docker, ...normalizeHealth(req.body), expiresAt: req.body.expiresAt || null, autoBuildOnPush: req.body.autoBuildOnPush !== false, autoBuildOnPullRequest: req.body.autoBuildOnPullRequest !== false, autoRetest: Boolean(req.body.autoRetest), autoAnalyze: req.body.autoAnalyze !== false, createdBy: req.user._id });
   send(res, env, 201);
 };
 const updateEnvironment = async (req, res) => {
@@ -96,6 +325,9 @@ const updateEnvironment = async (req, res) => {
   if (!/^https?:\/\//i.test(rawTargetUrl)) throw new AppError('Target URL phải bắt đầu bằng http:// hoặc https://.', 400);
   env.name = name;
   env.targetUrl = normalizeStaticTargetUrl(rawTargetUrl);
+  if (req.body.stage && !environmentStages.has(req.body.stage)) throw new AppError('Loại môi trường không hợp lệ.', 400);
+  env.stage = req.body.stage || env.stage;
+  Object.assign(env, normalizeHealth({ healthCheckPath: req.body.healthCheckPath ?? env.healthCheckPath, healthExpectedStatus: req.body.healthExpectedStatus ?? env.healthExpectedStatus, healthExpectedText: req.body.healthExpectedText ?? env.healthExpectedText }));
   env.status = 'Draft';
   env.lastError = '';
   env.healthCheckStatus = 'Unknown';
@@ -123,4 +355,4 @@ const pulls = async (req, res) => { await githubAccess(req); send(res, (await gi
 const runtimeFiles = async (req, res) => { await githubAccess(req); send(res, await findRuntimeFiles(req.params.integrationId, req.params.owner, req.params.repo, req.query.ref || 'HEAD')); };
 const sourceFiles = async (req, res) => { await githubAccess(req); const system = req.query.purpose === 'system'; send(res, await listRepositoryFiles({ integrationId: req.params.integrationId, owner: req.params.owner, repo: req.params.repo, ref: req.query.ref || 'HEAD', purpose: system ? 'system' : 'requirements', includeMetadata: system })); };
 
-module.exports = { listScripts, createScript, downloadScript, validate, reviewScript, listEnvironments, createEnvironment, updateEnvironment, provisionEnvironment, stop, status, repos, branches, commits, pulls, runtimeFiles, sourceFiles };
+module.exports = { preparationProfiles, createPreparationProfile, checkInputs, configureLogin, checkLogin, inspectLogin, listScripts, createScript, bulkGenerate, downloadScript, validate, bulkValidate, reviewScript, bulkReview, archiveScript, restoreScript, listEnvironments, createEnvironment, updateEnvironment, provisionEnvironment, stop, status, repos, branches, commits, pulls, runtimeFiles, sourceFiles };

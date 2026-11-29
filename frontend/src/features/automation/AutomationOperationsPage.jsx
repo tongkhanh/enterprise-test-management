@@ -8,7 +8,7 @@ import { PageHeader } from '@/components/common/PageKit'
 const read = (url, project) => api.get(url, { params: { project } }).then((r) => r.data.data)
 export default function AutomationOperationsPage() {
   const qc = useQueryClient(); const [project, setProject] = useState(''); const [tab, setTab] = useState('data');
-  const [content, setContent] = useState('[{"email":"qa@example.com","password":"$secret:TEST_PASSWORD"}]'); const [name, setName] = useState('Regression');
+  const [content, setContent] = useState('email,password\nqa@example.com,$secret:TEST_PASSWORD'); const [name, setName] = useState('Regression');
   const [environment, setEnvironment] = useState(''); const [dataset, setDataset] = useState(''); const [fixture, setFixture] = useState(''); const [suite, setSuite] = useState(''); const [cycle, setCycle] = useState(''); const [cron, setCron] = useState('0 2 * * *'); const [selected, setSelected] = useState([]); const [browsers, setBrowsers] = useState(['chromium']); const [device, setDevice] = useState(''); const [width, setWidth] = useState(1440); const [height, setHeight] = useState(900);
   const [fixtureContent, setFixtureContent] = useState('{"setup":[{"method":"POST","path":"/test/seed","body":{"email":"$email"}}],"teardown":[{"method":"DELETE","path":"/test/cleanup","body":{"email":"$email"}}]}');
   const projects = useQuery({ queryKey: ['projects'], queryFn: workspaceApi.projects }); const active = project || projects.data?.[0]?._id || ''; const manager = ['Owner', 'QA_Manager'].includes(projects.data?.find((x) => x._id === active)?.currentRole);

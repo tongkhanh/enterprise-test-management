@@ -39,7 +39,7 @@ const testStepSchema = new Schema(
     },
     automationAction: {
       type: String,
-      enum: ['goto', 'click', 'fill', 'select', 'check', 'uncheck', 'press', 'assertText', 'assertVisible', 'assertUrl', 'waitForResponse', 'manual'],
+      enum: ['goto', 'click', 'fill', 'select', 'check', 'uncheck', 'press', 'assertText', 'assertVisible', 'assertUrl', 'assertCount', 'waitForResponse', 'manual'],
       default: 'manual',
     },
     locator: {

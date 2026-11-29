@@ -6,7 +6,7 @@ const AUTOMATION_STATES = Object.freeze({
   NOT_SUITABLE: 'NotSuitable',
 });
 
-const newestFirst = (left, right) => new Date(right.createdAt || 0) - new Date(left.createdAt || 0);
+const newestFirst = (left, right) => (right.revision || 1) - (left.revision || 1) || new Date(right.createdAt || 0) - new Date(left.createdAt || 0);
 
 const deriveExecutionReadiness = (testCase, scripts = []) => {
   const profile = testCase?.executionProfile || {};
@@ -16,12 +16,14 @@ const deriveExecutionReadiness = (testCase, scripts = []) => {
     || (testCase?.automationCandidate?.eligible || legacyAutomated ? 'Candidate' : 'NotAssessed');
   const recommendedMode = profile.recommendedMode || (legacyAutomated ? 'Automation' : 'Manual');
   const sorted = [...scripts].sort(newestFirst);
-  const caseUpdatedAt = new Date(testCase?.updatedAt || 0).getTime();
   const approved = sorted.filter((script) => script.status === 'Approved');
-  const readyScript = approved.find((script) => {
-    const sourceTime = new Date(script.sourceCaseUpdatedAt || 0).getTime();
-    return sourceTime > 0 && sourceTime >= caseUpdatedAt;
-  });
+  const preferredEngine = profile.preferredEngine || '';
+  const isCurrent = (script) => (
+    ['Approved', 'Active'].includes(testCase?.status) &&
+    Boolean(script.sourceCaseUpdatedAt && testCase.updatedAt) &&
+    new Date(script.sourceCaseUpdatedAt).getTime() === new Date(testCase.updatedAt).getTime()
+  );
+  const readyScript = approved.find((script) => script.engine === preferredEngine && isCurrent(script)) || approved.find(isCurrent);
   const latest = sorted[0] || null;
 
   let automationState = AUTOMATION_STATES.SCRIPT_REQUIRED;

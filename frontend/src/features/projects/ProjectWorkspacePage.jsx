@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, Bot, Bug, CheckSquare2, Columns3, FileBarChart, FileText, FolderKanban, PlayCircle, Settings2, UsersRound } from 'lucide-react'
+import { ArrowRight, Bot, Bug, CheckSquare2, Columns3, FileBarChart, FileCode2, FileText, FolderKanban, PlayCircle, Settings2, UsersRound } from 'lucide-react'
 import { workspaceApi } from '@/api/client'
 import { useWorkspaceStore } from '@/store/workspaceStore'
 import { Badge, Button, Card, Skeleton } from '@/components/ui'
@@ -15,6 +15,7 @@ const workItems = [
   { title: 'Approval Inbox', description: 'Kiểm tra, phản hồi và phê duyệt Test Case.', to: '/approvals', icon: CheckSquare2, color: 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300' },
   { title: 'Test Board', description: 'Lập kế hoạch Cycle và kéo thả công việc kiểm thử.', to: '/board', icon: Columns3, color: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' },
   { title: 'Automation Lab', description: 'Tạo môi trường, chạy automation và nhận evidence.', to: '/automation', icon: PlayCircle, color: 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300' },
+  { title: 'Thư viện Test Script', description: 'Quản lý script đã sinh, lịch sử revision và phê duyệt.', to: '/test-scripts', icon: FileCode2, color: 'bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300' },
   { title: 'Bug Tracking', description: 'Theo dõi bug và kết quả AI Root Cause.', to: '/bugs', icon: Bug, color: 'bg-orange-100 text-orange-700 dark:bg-orange-950 dark:text-orange-300' },
   { title: 'Test Reports', description: 'Duyệt báo cáo AI và xuất PDF, Excel, CSV hoặc Word.', to: '/reports', icon: FileBarChart, color: 'bg-cyan-100 text-cyan-700 dark:bg-cyan-950 dark:text-cyan-300' },
 ]

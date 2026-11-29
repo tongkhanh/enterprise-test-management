@@ -1,0 +1,57 @@
+services:
+  web:
+    build: .
+    environment:
+      FOODRUSH_DB_HOST: db
+      FOODRUSH_DB_NAME: food_delivery_db
+      FOODRUSH_DB_USER: etms_foodrush
+      FOODRUSH_DB_PASSWORD: etms-local-sandbox
+    ports:
+      - "127.0.0.1:5088:80"
+    volumes:
+      - type: bind
+        source: ${FOODRUSH_SOURCE:-D:/xampp/htdocs/foodrush}
+        target: /source
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [web, database]
+  db:
+    image: mariadb:11.4
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    environment:
+      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+      MARIADB_DATABASE: food_delivery_db
+      MARIADB_USER: etms_foodrush
+      MARIADB_PASSWORD: etms-local-sandbox
+    volumes:
+      - database:/var/lib/mysql
+      - ./client.cnf:/etc/mysql/conf.d/etms-client.cnf:ro
+      - type: bind
+        source: ${FOODRUSH_SOURCE:-D:/xampp/htdocs/foodrush}/includes/schema.sql
+        target: /docker-entrypoint-initdb.d/01-schema.sql
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${FOODRUSH_SOURCE:-D:/xampp/htdocs/foodrush}/includes/sample-data.sql
+        target: /docker-entrypoint-initdb.d/02-sample-data.sql
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./sandbox-accounts.sql:/docker-entrypoint-initdb.d/03-sandbox-accounts.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 4s
+      retries: 30
+    networks: [database]
+networks:
+  web:
+  database:
+    internal: true
+volumes:
+  database:

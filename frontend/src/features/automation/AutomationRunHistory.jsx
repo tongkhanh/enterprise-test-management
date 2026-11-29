@@ -1,0 +1,23 @@
+import { useState } from 'react'
+import { Badge, Button } from '@/components/ui'
+
+const activeStatuses = new Set(['Queued', 'Preparing', 'Running', 'Collecting'])
+const labels = { Queued: 'Đang chờ', Preparing: 'Đang chuẩn bị', Running: 'Đang chạy', Collecting: 'Đang lấy kết quả', Passed: 'Đạt', Failed: 'Không đạt', Error: 'Lỗi chạy', Skipped: 'Bỏ qua', Cancelled: 'Đã hủy' }
+
+export default function AutomationRunHistory({ runs = [], currentId, groupId, onOpen, onRefresh }) {
+  const [filter, setFilter] = useState('all')
+  const [page, setPage] = useState(1)
+  const visible = groupId ? runs.filter((run) => run.groupId === groupId) : runs
+  const counts = { passed: visible.filter((run) => run.status === 'Passed').length, failed: visible.filter((run) => ['Failed', 'Error'].includes(run.status)).length, active: visible.filter((run) => activeStatuses.has(run.status)).length }
+  const filtered = visible.filter((run) => filter === 'all' || (filter === 'failed' ? ['Failed', 'Error'].includes(run.status) : filter === 'active' ? activeStatuses.has(run.status) : run.status === 'Passed'))
+  const pageSize = 5
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const currentPage = Math.min(page, totalPages)
+  const displayed = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize)
+  return <section className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-white/80 dark:border-slate-800 dark:bg-slate-950/30" aria-label="Lịch sử chạy script">
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-800 dark:bg-slate-900"><div><h3 className="text-sm font-bold">Kết quả chạy</h3><p className="text-xs text-slate-500">{groupId ? 'Nhóm vừa chạy' : `${visible.length} lượt gần nhất (tối đa 100)`} · chọn một lượt để xem runner</p></div><div className="flex items-center gap-2 text-xs"><span className="rounded bg-emerald-100 px-2 py-1 font-semibold text-emerald-700">{counts.passed} đạt</span><span className="rounded bg-rose-100 px-2 py-1 font-semibold text-rose-700">{counts.failed} lỗi</span>{counts.active > 0 && <span className="rounded bg-sky-100 px-2 py-1 font-semibold text-sky-700">{counts.active} đang chạy</span>}<Button size="sm" variant="outline" onClick={onRefresh}>Làm mới</Button>{groupId && <Button size="sm" variant="ghost" onClick={() => { setPage(1); onOpen(null) }}>Tất cả</Button>}</div></div>
+    <div className="flex flex-wrap gap-2 border-b border-slate-200 px-4 py-2 text-xs">{[['all', 'Tất cả'], ['failed', 'Không đạt'], ['passed', 'Đạt'], ['active', 'Đang chạy']].map(([value, label]) => <button type="button" key={value} aria-pressed={filter === value} onClick={() => { setFilter(value); setPage(1) }} className={`rounded-full px-3 py-1 font-medium ${filter === value ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>{label}</button>)}</div>
+    <div className="divide-y divide-slate-100 dark:divide-slate-800">{displayed.map((run) => <button type="button" key={run._id} onClick={() => onOpen(run)} className={`flex w-full items-center gap-3 px-4 py-2.5 text-left text-xs hover:bg-violet-50 dark:hover:bg-violet-950/20 ${currentId === run._id ? 'bg-violet-50 dark:bg-violet-950/20' : ''}`}><span className={`h-2 w-2 shrink-0 rounded-full ${run.status === 'Passed' ? 'bg-emerald-500' : ['Failed', 'Error'].includes(run.status) ? 'bg-rose-500' : 'bg-sky-500'}`} /><span className="min-w-0 flex-1 truncate font-medium">{run.script?.filename || 'Script'} · revision {run.scriptRevision || run.script?.revision || 1}</span><span className="hidden text-slate-500 sm:block">{run.matrix?.browser || 'chromium'} · {new Date(run.createdAt).toLocaleString('vi-VN')}</span><Badge tone={run.status === 'Passed' ? 'green' : ['Failed', 'Error'].includes(run.status) ? 'red' : activeStatuses.has(run.status) ? 'amber' : 'slate'}>{labels[run.status] || run.status}</Badge></button>)}{!filtered.length && <p className="py-6 text-center text-xs text-slate-500">Không có lượt chạy phù hợp.</p>}</div>
+    {filtered.length > pageSize && <div className="flex items-center justify-between border-t border-slate-200 px-4 py-2 text-xs text-slate-500"><span>{(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, filtered.length)} / {filtered.length}</span><div className="flex items-center gap-2"><Button size="sm" variant="outline" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>Trước</Button><span>{currentPage}/{totalPages}</span><Button size="sm" variant="outline" disabled={currentPage === totalPages} onClick={() => setPage(currentPage + 1)}>Sau</Button></div></div>}
+  </section>
+}

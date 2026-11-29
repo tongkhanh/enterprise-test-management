@@ -38,7 +38,7 @@ const itemPopulate = [
 const attachReadiness = async (items) => {
   const caseIds = items.map((item) => item.testCase?._id).filter(Boolean);
   const scripts = caseIds.length
-    ? await AutomationScript.find({ testCase: { $in: caseIds } }).select('testCase sourceCaseUpdatedAt status engine createdAt').sort('-createdAt').lean()
+    ? await AutomationScript.find({ testCase: { $in: caseIds }, archivedAt: null }).select('testCase sourceCaseUpdatedAt status engine revision createdAt').sort('-createdAt').lean()
     : [];
   const byCase = new Map();
   scripts.forEach((script) => {
@@ -174,12 +174,13 @@ const reorderColumn = async (req, res) => {
 const createPlanFromBoard = async (req, res) => {
   const {
     project, cycle, boardItemIds, name, environment = 'Staging',
-    executionMode = 'Mixed', caseModes = [], testEnvironment,
+    executionMode = 'Manual', caseModes = [], testEnvironment,
     buildLabel = '', browser = '', operatingSystem = '', device = '',
   } = req.body;
   if (!project || !Array.isArray(boardItemIds) || !boardItemIds.length) throw new AppError('Project và danh sách Board Item là bắt buộc.', 400);
-  if (!Array.isArray(caseModes) || caseModes.some((entry) => !entry || !boardItemIds.map(String).includes(String(entry.boardItemId)) || !['Manual', 'Automation'].includes(entry.mode))) {
-    throw new AppError('Cấu hình phương thức theo Test Case không hợp lệ.', 400);
+  if (!['Manual', 'Automation'].includes(executionMode)) throw new AppError('Chọn Manual hoặc Automation cho Test Run.', 400);
+  if (!Array.isArray(caseModes) || caseModes.some((entry) => !entry || !boardItemIds.map(String).includes(String(entry.boardItemId)) || entry.mode !== executionMode)) {
+    throw new AppError('Mọi Test Case phải dùng phương thức đã chọn cho Test Run.', 400);
   }
   if (boardItemIds.length > 100) throw new AppError('Mỗi Test Plan hỗ trợ tối đa 100 Test Case.', 400);
   await assertProjectAccess(req.user, project);
@@ -199,8 +200,8 @@ const createPlanFromBoard = async (req, res) => {
   const profileIds = [...new Set(items.map((item) => String(item.testCase?.e2e?.systemProfile || '')).filter(Boolean))];
   if (profileIds.length > 1) throw new AppError('Các Test Case E2E phải thuộc cùng một System Profile để tạo một Test Run.', 409);
 
-  const scripts = await AutomationScript.find({ testCase: { $in: items.map((item) => item.testCase._id) } })
-    .select('testCase sourceCaseUpdatedAt status engine createdAt').sort('-createdAt').lean();
+  const scripts = await AutomationScript.find({ testCase: { $in: items.map((item) => item.testCase._id) }, archivedAt: null })
+    .select('testCase sourceCaseUpdatedAt status engine revision createdAt').sort('-createdAt').lean();
   const scriptsByCase = new Map();
   scripts.forEach((script) => {
     const key = String(script.testCase);

@@ -16,6 +16,7 @@
     "workers": "concurrently -k -n ENV,AUTO,INTEGRATION -c yellow,cyan,magenta \"node workers/environmentWorker.js\" \"node workers/automationWorker.js\" \"node workers/integrationWorker.js\"",
     "worker:environment": "node workers/environmentWorker.js",
     "worker:automation": "node workers/automationWorker.js",
+    "worker:desktop": "node workers/desktopAutomationWorker.js",
     "worker:integration": "node workers/integrationWorker.js",
     "frontend:build": "npm --prefix frontend run build",
     "verify-models": "node verify-models.js",
@@ -34,6 +35,13 @@
     "check:audit-redaction": "node scripts/check-audit-redaction.js",
     "seed:fixed-accounts": "node scripts/seed-fixed-accounts.js"
   },
+  "nodemonConfig": {
+    "ignore": [
+      "storage/**",
+      "public/studio/**",
+      "frontend/**"
+    ]
+  },
   "keywords": [
     "test-management",
     "qa",
@@ -49,6 +57,7 @@
     "bcryptjs": "^2.4.3",
     "bullmq": "^6.3.8",
     "cors": "^2.8.5",
+    "cypress": "^16.3.0",
     "dockerode": "^5.0.1",
     "docx": "^9.5.1",
     "dotenv": "^16.4.7",
@@ -69,7 +78,10 @@
     "pdf-parse": "^2.4.5",
     "pdfkit": "^0.20.2",
     "playwright": "^1.62.1",
+    "selenium-webdriver": "^4.51.0",
+    "typescript": "^5.9.3",
     "ua-parser-js": "^1.0.39",
+    "webdriverio": "^9.32.0",
     "word-extractor": "^1.0.4",
     "ws": "^8.23.0"
   },

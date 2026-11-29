@@ -35,7 +35,7 @@ const preflight = async (req, res) => {
   try {
     if (req.query.dataset && !await Dataset.exists({ _id: req.query.dataset, project: run.testPlan.project })) throw new Error();
     if (req.query.fixture && !await Fixture.exists({ _id: req.query.fixture, project: run.testPlan.project, environment: environment?._id })) throw new Error();
-    if (script && environment) resources.substitute(script.code, await resources.runtimeData({ environment: environment._id, dataset: req.query.dataset }), script.engine);
+    if (script && environment) resources.substitute(script.code, await resources.runtimeData({ environment: environment._id, testCase: testCase._id, dataset: script.preparation?.dataset || req.query.dataset, dataRow: script.preparation?.dataRow }), script.engine);
   } catch { dataReady = false; }
   check('Test Data / Fixture', dataReady, 'Bổ sung dataset/secret còn thiếu; fixture phải thuộc Environment đang chọn.');
   const history = await AutomationRun.find({ testExecution: execution._id }).sort({ createdAt: -1 }).limit(20).select('_id status attempt engine startedAt completedAt createdAt').lean();

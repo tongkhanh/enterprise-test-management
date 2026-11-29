@@ -2,7 +2,7 @@ import { NavLink, useLocation } from 'react-router-dom'
 import {
   Bug, CheckSquare2, ChevronLeft, FlaskConical, FolderKanban, Gauge,
   Building2, Columns3, Repeat2, Settings, Sparkles, Trophy, UsersRound, X, TerminalSquare, ListTodo, Mail, FileBarChart,
-  FileStack, PlayCircle,
+  FileStack, FileCode2, PlayCircle,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/store/authStore'
@@ -39,6 +39,7 @@ const groups = [
     items: [
       { label: 'Approval Inbox', to: '/approvals', icon: CheckSquare2 },
       { label: 'Automation Lab', to: '/automation', icon: TerminalSquare },
+      { label: 'Thư viện Test Script', to: '/test-scripts', icon: FileCode2 },
       { label: 'Automation Operations', to: '/automation-operations', icon: Repeat2 },
       { label: 'Bug Tracking', to: '/bugs', icon: Bug },
       { label: 'Test Reports', to: '/reports', icon: FileBarChart },

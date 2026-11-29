@@ -23,7 +23,8 @@ import SettingsPage from '@/features/settings/SettingsPage'
 import AutomationLabPage from '@/features/automation/AutomationLabPage'
 import AgileIssuesPage from '@/features/issues/AgileIssuesPage'
 import TestReportsPage from '@/features/reports/TestReportsPage'
-import AutomationOperationsPage from '@/features/automation/AutomationOperationsPage'
+import AutomationOperationsPage from '@/features/automation/AutomationOperationsPageV2'
+import TestScriptLibraryPage from '@/features/automation/TestScriptLibraryPage'
 import { authApi } from '@/api/client'
 import { useAuthStore } from '@/store/authStore'
 import { useThemeStore } from '@/store/themeStore'
@@ -84,6 +85,7 @@ export default function App() {
         <Route path="documents" element={<DocumentLibraryPage />} />
         <Route path="approvals" element={<ApprovalInboxPage />} />
         <Route path="automation" element={<AutomationLabPage />} />
+        <Route path="test-scripts" element={<TestScriptLibraryPage />} />
         <Route path="bugs" element={<BugTrackingPage />} />
         <Route path="reports" element={<TestReportsPage />} />
         <Route path="automation-operations" element={<AutomationOperationsPage />} />

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 describe('execution mode service', () => {
   test('an approved current script makes automation ready without removing manual support', () => {
     const updatedAt = new Date('2026-01-02T00:00:00Z');
-    const readiness = deriveExecutionReadiness({ updatedAt, type: 'Manual', executionProfile: { manualSupported: true, recommendedMode: 'Either' } }, [
+    const readiness = deriveExecutionReadiness({ status: 'Approved', updatedAt, type: 'Manual', executionProfile: { manualSupported: true, recommendedMode: 'Either' } }, [
       { _id: 'script-1', status: 'Approved', sourceCaseUpdatedAt: updatedAt, createdAt: updatedAt },
     ]);
     assert.equal(readiness.manualSupported, true);

@@ -175,21 +175,22 @@ const extractPageStructure = (page) => page.evaluate(() => {
   };
 });
 
-const analyzeWebPage = async ({ targetUrl, viewport, userAgent, artifactNamespace = 'anonymous', allowPrivate = false }) => {
+const analyzeWebPage = async ({ targetUrl, viewport, userAgent, artifactNamespace = 'anonymous', allowPrivate, login, sessionOnly = false }) => {
   if (activeAnalyses >= MAX_CONCURRENT_ANALYSES) throw new AppError('Web Analyzer đang bận. Vui lòng thử lại sau.', 429);
   activeAnalyses += 1;
   const analysisId = randomUUID();
   let browser;
   try {
-    const validatedUrl = await validateTargetUrl(targetUrl, { allowPrivate });
-    const trustedOrigin = allowPrivate ? validatedUrl.origin : null;
+    const privateAccess = allowPrivate ?? isTruthy(process.env.WEB_ANALYZER_ALLOW_PRIVATE);
+    const validatedUrl = await validateTargetUrl(targetUrl, { allowPrivate: privateAccess });
+    const trustedOrigin = privateAccess ? validatedUrl.origin : null;
     const executablePath = findBrowserExecutable();
     browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
     const width = Math.min(Math.max(Number(viewport?.width) || 1440, 320), 2560);
     const height = Math.min(Math.max(Number(viewport?.height) || 900, 320), 1600);
     const context = await browser.newContext({
       viewport: { width, height }, ignoreHTTPSErrors: isTruthy(process.env.WEB_ANALYZER_IGNORE_HTTPS_ERRORS),
-      locale: 'vi-VN', ...(userAgent ? { userAgent: String(userAgent).slice(0, 500) } : {}),
+      locale: 'vi-VN', serviceWorkers: 'block', ...(userAgent ? { userAgent: String(userAgent).slice(0, 500) } : {}),
     });
     context.setDefaultTimeout(Math.min(Math.max(Number(process.env.WEB_ANALYZER_ACTION_TIMEOUT_MS) || 10000, 1000), 30000));
     context.setDefaultNavigationTimeout(Math.min(Math.max(Number(process.env.WEB_ANALYZER_NAVIGATION_TIMEOUT_MS) || 30000, 3000), 60000));
@@ -206,10 +207,40 @@ const analyzeWebPage = async ({ targetUrl, viewport, userAgent, artifactNamespac
     await context.route('**/*', async (route) => {
       const requestUrl = route.request().url();
       if (/^(data|blob|about):/i.test(requestUrl)) return route.continue();
+      if (login && new URL(requestUrl).origin !== validatedUrl.origin) return route.abort('blockedbyclient');
       try { await validateRequestUrl(requestUrl); return route.continue(); }
       catch (error) { pushLimited(failedRequests, { url: cleanUrlForLog(requestUrl), method: route.request().method(), reason: `Blocked: ${error.message}` }); return route.abort('blockedbyclient'); }
     });
     const page = await context.newPage();
+    if (login) {
+      const { sameOriginUrl } = require('./automationPreparationService');
+      const loginUrl = sameOriginUrl(login.loginPath, validatedUrl);
+      const success = sameOriginUrl(login.successPath, validatedUrl);
+      let phase = 'mở trang đăng nhập';
+      try {
+        await page.goto(loginUrl.href, { waitUntil: 'domcontentloaded' });
+        if (new URL(page.url()).origin !== loginUrl.origin) throw new Error();
+        phase = 'kiểm tra selector CSS';
+        const selectors = [login.usernameSelector, login.passwordSelector, login.submitSelector, login.successSelector];
+        if (!await page.evaluate((values) => values.every((value) => CSS.supports(`selector(${value})`)), selectors)) {
+          throw new AppError('Hồ sơ đăng nhập dùng chung cần selector CSS hợp lệ cho ô tài khoản, mật khẩu, nút và dấu hiệu xác nhận.', 422);
+        }
+        phase = 'tìm ô tài khoản';
+        await page.locator(login.usernameSelector).fill(login.username);
+        phase = 'tìm ô mật khẩu';
+        await page.locator(login.passwordSelector).fill(login.password);
+        phase = 'bấm nút đăng nhập';
+        await page.locator(login.submitSelector).click();
+        phase = 'chờ trang đích';
+        await page.waitForURL((url) => url.origin === success.origin && url.pathname === success.pathname);
+        phase = 'kiểm tra dấu hiệu đăng nhập';
+        await page.locator(login.successSelector).first().waitFor({ state: 'visible' });
+      } catch (error) {
+        if (error instanceof AppError) throw error;
+        throw new AppError(`Đăng nhập thất bại ở bước ${phase}. Kiểm tra hồ sơ đăng nhập và tài khoản thử nghiệm.`, 422);
+      }
+      if (sessionOnly) return await context.storageState();
+    }
     page.on('console', (message) => {
       if (['error', 'warning'].includes(message.type())) pushLimited(consoleMessages, { type: message.type(), text: message.text().slice(0, 2000), location: cleanUrlForLog(message.location()?.url || '') });
     });
@@ -219,6 +250,10 @@ const analyzeWebPage = async ({ targetUrl, viewport, userAgent, artifactNamespac
 
     const startedAt = Date.now();
     const response = await page.goto(validatedUrl.toString(), { waitUntil: 'domcontentloaded' });
+    if (sessionOnly) {
+      if (!response?.ok()) throw new AppError(`Environment phản hồi HTTP ${response?.status() || '?'}.`, 422);
+      return { reachable: true };
+    }
     await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => null);
     const finalUrl = await validateTargetUrl(page.url(), { allowPrivate });
     const structure = await extractPageStructure(page);
@@ -227,13 +262,13 @@ const analyzeWebPage = async ({ targetUrl, viewport, userAgent, artifactNamespac
     await cleanupExpiredArtifacts();
     const safeNamespace = String(artifactNamespace).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80) || 'anonymous';
     const screenshotFilename = `${safeNamespace}-${analysisId}.jpg`;
-    await page.screenshot({ path: path.join(ARTIFACT_ROOT, screenshotFilename), type: 'jpeg', quality: 72, fullPage: false, animations: 'disabled' });
+    if (!login) await page.screenshot({ path: path.join(ARTIFACT_ROOT, screenshotFilename), type: 'jpeg', quality: 72, fullPage: false, animations: 'disabled' });
     await context.close();
     return {
       analysisId, analyzedAt: new Date().toISOString(), durationMs: Date.now() - startedAt,
       requestedUrl: cleanUrlForLog(validatedUrl.toString()), finalUrl: cleanUrlForLog(finalUrl.toString()),
       pageStatus: response?.status() || null, browser: 'chromium', viewport: { width, height },
-      screenshotUrl: `/api/v1/ai/web-analysis/artifacts/${screenshotFilename}`,
+      screenshotUrl: login ? null : `/api/v1/ai/web-analysis/artifacts/${screenshotFilename}`,
       page: structure, diagnostics: { consoleMessages, pageErrors, failedRequests, httpErrors },
       limits: { maxInputs: 120, maxButtons: 100, maxLinks: 200, visibleTextCharacters: 12000 },
     };
