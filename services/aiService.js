@@ -1,3 +1,4 @@
+const { setTimeout: wait } = require('node:timers/promises');
 const OpenAI = require('openai');
 const mongoose = require('mongoose');
 const { jsonrepair } = require('jsonrepair');
@@ -65,17 +66,17 @@ const parseJson = (text) => {
   throw new AppError('AI trả về dữ liệu sai cấu trúc và hệ thống không thể phục hồi an toàn. Tài liệu chưa bị thay đổi; vui lòng thử lại.', 502);
 };
 
-const callOpenAI = async ({ prompt, system, model = 'gpt-4o-mini', temperature = 0.3, maxTokens = 2048, json = false }) => {
+const callOpenAI = async ({ prompt, system, model = 'gpt-4o-mini', temperature = 0.3, maxTokens = 2048, json = false, images = [], signal }) => {
   const response = await getOpenAI().chat.completions.create({
     model,
     temperature,
     max_tokens: maxTokens,
     messages: [
       { role: 'system', content: system || 'Bạn là chuyên gia QA cấp doanh nghiệp. Trả lời chính xác, ngắn gọn.' },
-      { role: 'user', content: prompt },
+      { role: 'user', content: images.length ? [{ type: 'text', text: prompt }, ...images.map(({ mimeType, data }) => ({ type: 'image_url', image_url: { url: 'data:' + mimeType + ';base64,' + data } }))] : prompt },
     ],
     ...(json ? { response_format: { type: 'json_object' } } : {}),
-  });
+  }, signal ? { signal } : undefined);
   return { text: response.choices[0]?.message?.content || '', usage: response.usage || {}, model, provider: 'OpenAI' };
 };
 
@@ -88,7 +89,6 @@ const readGeminiError = async (response) => {
   }
 };
 
-const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 const retryDelay = (response, attempt, baseMs) => {
   const retryAfter = Number(response?.headers?.get?.('retry-after'));
@@ -96,7 +96,7 @@ const retryDelay = (response, attempt, baseMs) => {
   return Math.min(baseMs * (2 ** attempt), 10000);
 };
 
-const requestGemini = async (path, body) => {
+const requestGemini = async (path, body, signal) => {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) throw new AppError('Chưa cấu hình GEMINI_API_KEY cho Gemini 3.5 Flash.', 503);
   const configuredTimeout = Number(process.env.AI_REQUEST_TIMEOUT_MS);
@@ -108,6 +108,7 @@ const requestGemini = async (path, body) => {
   const retryableStatuses = new Set([500, 502, 503, 504]);
 
   for (let attempt = 0; attempt <= retries; attempt += 1) {
+    signal?.throwIfAborted();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -115,13 +116,13 @@ const requestGemini = async (path, body) => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify(body),
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
       });
       if (!response.ok) {
         const message = await readGeminiError(response);
         if (response.status === 429) throw new AppError(`Gemini Free Tier đã đạt giới hạn tạm thời: ${message}`, 429);
         if (retryableStatuses.has(response.status) && attempt < retries) {
-          await wait(retryDelay(response, attempt, baseMs));
+          await wait(retryDelay(response, attempt, baseMs), undefined, signal ? { signal } : undefined);
           continue;
         }
         const attempts = attempt + 1;
@@ -130,6 +131,7 @@ const requestGemini = async (path, body) => {
       }
       return await response.json();
     } catch (error) {
+      signal?.throwIfAborted();
       if (controller.signal.aborted) throw new AppError('Gemini phản hồi quá lâu. Vui lòng thử lại sau.', 504);
       if (error.isOperational) throw error;
       throw new AppError(`Không thể kết nối Gemini API: ${error.message}`, 502);
@@ -138,10 +140,10 @@ const requestGemini = async (path, body) => {
   throw new AppError('Gemini tạm không sẵn sàng sau nhiều lần thử.', 503);
 };
 
-const callGemini = async ({ prompt, system, model = 'gemini-3.5-flash', maxTokens = 2048, json = false }) => {
+const callGemini = async ({ prompt, system, model = 'gemini-3.5-flash', maxTokens = 2048, json = false, images = [], signal }) => {
   const data = await requestGemini('interactions', {
     model,
-    input: prompt,
+    input: images.length ? [{ type: 'text', text: prompt }, ...images.map(({ mimeType, data }) => ({ type: 'image', mime_type: mimeType, data }))] : prompt,
     system_instruction: system || 'Bạn là chuyên gia QA cấp doanh nghiệp.',
     store: false,
     generation_config: {
@@ -149,7 +151,7 @@ const callGemini = async ({ prompt, system, model = 'gemini-3.5-flash', maxToken
       thinking_level: 'low',
     },
     ...(json ? { response_format: [{ type: 'text', mime_type: 'application/json' }] } : {}),
-  });
+  }, signal);
   const text = (data.steps || [])
     .filter((step) => step.type === 'model_output')
     .flatMap((step) => step.content || [])
@@ -179,6 +181,7 @@ const complete = async (options = {}) => {
     try {
       return await callGemini(resolvedOptions);
     } catch (error) {
+      options.signal?.throwIfAborted();
       const fallbackProvider = normalizeProvider(process.env.AI_FALLBACK_PROVIDER);
       if (fallbackProvider === 'OpenAI' && process.env.OPENAI_API_KEY?.trim() && isGeminiQuotaExhausted(error)) {
         return callOpenAI({ ...options, model: resolveModel('OpenAI', options.model) });
@@ -190,6 +193,7 @@ const complete = async (options = {}) => {
     try {
       return await callOpenAI(resolvedOptions);
     } catch (error) {
+      options.signal?.throwIfAborted();
       const status = Number(error?.statusCode || error?.status || 0);
       const connectionError = ['APIConnectionError', 'APIConnectionTimeoutError'].includes(error?.constructor?.name);
       const fallbackProvider = normalizeProvider(process.env.AI_FALLBACK_PROVIDER);

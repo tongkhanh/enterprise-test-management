@@ -91,9 +91,19 @@ const userStorySchema = new Schema(
     },
     reference: { type: String, trim: true, maxlength: 1000, default: "" },
     sourceDocument: {
+      importBatch: { type: Schema.Types.ObjectId, ref: 'DocumentImportBatch', default: null },
       fileName: { type: String, default: '' },
+      fileHash: { type: String, default: '' },
       documentType: { type: String, enum: ['', 'Requirement', 'UserStory'], default: '' },
       extractedAt: { type: Date, default: null },
+      fieldNotes: { priority: String, storyPoints: String, estimatedHours: String },
+    },
+    documentImportKey: { type: String, unique: true, sparse: true },
+    sourceRevision: { type: Number, default: 1 },
+    sourceRevisionHistory: {
+      type: [{ revision: Number, changedAt: Date, changedBy: { type: Schema.Types.ObjectId, ref: 'User' }, snapshot: Schema.Types.Mixed }],
+      select: false,
+      default: [],
     },
     externalReference: {
       system: { type: String, enum: ['', 'Jira', 'AzureDevOps', 'File', 'Other'], default: '' },
@@ -202,5 +212,7 @@ userStorySchema.index({ project: 1, status: 1 });
 userStorySchema.index({ sprint: 1 });
 userStorySchema.index({ assignee: 1, status: 1 });
 userStorySchema.index({ project: 1, priority: 1 });
+
+require('../../services/functionalGroupingService').functionalGrouping(userStorySchema);
 
 module.exports = mongoose.model('UserStory', userStorySchema);

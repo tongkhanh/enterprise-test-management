@@ -2,7 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const PDFDocument = require('pdfkit');
 const ExcelJS = require('exceljs');
-const { Document, Packer, Paragraph, TextRun, HeadingLevel } = require('docx');
+const derivedDocumentSections = require('../frontend/src/features/e2e/derivedDocumentSections.json');
+const { Document, Packer, Paragraph, TextRun, HeadingLevel, ImageRun, Table, TableRow, TableCell, WidthType } = require('docx');
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -46,7 +47,7 @@ const generatedDataText = (item) => {
   if (!item.generatedTestData || typeof item.generatedTestData !== 'object') return cellText(item.generatedTestData || '');
   return Object.entries(item.generatedTestData).map(([key, value]) => `${key}: ${isSensitiveField(key) ? '[REDACTED]' : (typeof value === 'object' ? JSON.stringify(value) : cellText(value))}`).join('\n');
 };
-const functionalGroup = (item) => cellText(item.module || item.feature || item.primaryTestBasis?.title || item.e2e?.useCase?.scope || item.e2e?.useCase?.name || item.e2e?.requirements?.[0]?.scope?.name || item.e2e?.requirements?.[0]?.title || item.userStory?.labels?.[0] || item.userStory?.title || item.testSuite?.name || item.e2e?.systemProfile?.name || 'Test Cases');
+const functionalGroup = (item) => cellText(item.functionalGroup || item.module || item.feature || item.primaryTestBasis?.title || item.e2e?.useCase?.scope || item.e2e?.useCase?.name || item.e2e?.requirements?.[0]?.scope?.name || item.e2e?.requirements?.[0]?.title || item.userStory?.labels?.[0] || item.userStory?.title || item.testSuite?.name || item.e2e?.systemProfile?.name || 'Test Cases');
 const safeSheetBase = (value) => String(value || 'Test Cases').replace(/[\\/?*:[\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 31) || 'Test Cases';
 const uniqueSheetName = (value, used) => {
   const base = safeSheetBase(value);
@@ -120,7 +121,7 @@ async function testCaseExecutionWorkbook(artifacts) {
       cellText((item.linkedUseCases || (item.e2e?.useCase ? [item.e2e.useCase] : [])).map((useCase) => useCase?.code ? `${useCase.code} · ${useCase.name || ''}` : useCase).join('\n')),
       cellText(item.title), cellText(item.objective), cellText(item.preconditions),
       (item.testSteps || []).map((step, stepIndex) => `${step.stepNumber || stepIndex + 1}. ${cellText(step.action)}`).join('\n'),
-      generatedDataText(item) || (item.testSteps || []).map((step) => cellText(step.testData)).filter(Boolean).join('\n'),
+      (item.testSteps || []).map((step) => cellText(step.testData)).filter(Boolean).join('\n') || generatedDataText(item),
       (item.testSteps || []).map((step, stepIndex) => `${step.stepNumber || stepIndex + 1}. ${cellText(step.expectedResult)}`).join('\n'),
       caseType(item), cellText(item.priority || 'Medium'), cellText(item.status || 'Draft'), cellText(item.targetUrl), '', 'Not Run', '', '', '',
     ]));
@@ -240,8 +241,215 @@ async function exportArtifact(title, artifact, format) {
   if (['doc', 'docx'].includes(format)) return { buffer: await genericDocx(title, artifact), mime: DOCX_MIME, ext: 'docx' };
   return { buffer: await pdf(title, data), mime: 'application/pdf', ext: 'pdf' };
 }
+
+function useCaseDiagrams(content) {
+  const actors = [...new Set([content.actor, ...(content.secondaryActors || [])].filter(Boolean).map(clean))];
+  if (!actors.length) return [];
+  const short = (value, limit) => value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
+  const figures = [];
+  for (let offset = 0; offset < actors.length; offset += 4) {
+    const group = actors.slice(offset, offset + 4);
+    const height = Math.max(145, group.length * 60 + 18);
+    const shapes = [
+      ['rect', 190, 8, 306, height - 16],
+      ['text', 343, 23, short(clean(content.scope || 'Hệ thống đang xét'), 42)],
+      ['ellipse', 343, height / 2 + 8, 125, 26],
+      ['text', 343, height / 2 + 8, short(clean(content.code || content.name || 'Use Case'), 35)],
+    ];
+    for (const [index, actor] of group.entries()) {
+      const y = ((index + 0.5) / group.length) * height - 10;
+      shapes.push(['line', 90, y, 218, height / 2 + 8], ['ellipse', 67, y - 15, 6, 6],
+        ['line', 67, y - 9, 67, y + 13], ['line', 55, y, 79, y],
+        ['line', 67, y + 13, 56, y + 23], ['line', 67, y + 13, 78, y + 23],
+        ['text', 67, y + 33, short(actor, 23)]);
+    }
+    figures.push({ width: 510, height, shapes, actors: group });
+  }
+  return figures;
+}
+
+function diagramSvg({ width, height, shapes }) {
+  const elements = shapes.map(([kind, x, y, a, b]) => {
+    if (kind === 'text') return `<text x="${x}" y="${y + 4}" text-anchor="middle" stroke="none" fill="#172554">${xml(a)}</text>`;
+    if (kind === 'line') return `<line x1="${x}" y1="${y}" x2="${a}" y2="${b}"/>`;
+    if (kind === 'rect') return `<rect x="${x}" y="${y}" width="${a}" height="${b}"/>`;
+    return `<ellipse cx="${x}" cy="${y}" rx="${a}" ry="${b}"/>`;
+  });
+  return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><g fill="none" stroke="#334155" stroke-width="1.4" font-family="Arial" font-size="12">${elements.join('')}</g></svg>`);
+}
+
+async function exportDerivedArtifact(item, format) {
+  const content = item.content || {};
+  const isUseCase = item.targetType === 'UseCase';
+  const isUserStory = item.targetType === 'UserStory';
+  const sections = derivedDocumentSections[item.targetType] || derivedDocumentSections.Requirement;
+  const title = clean(item.title || content.name || 'Tài liệu AI dẫn xuất');
+  const sources = new Map((item.sourceArtifacts || []).map(({ artifactId, artifactType, title: sourceTitle }) => [String(artifactId), `${clean(artifactType)} · ${clean(sourceTitle)}`]));
+  const fieldBlock = (entry, [key, label, format]) => {
+    const value = entry[key];
+    const values = (Array.isArray(value) ? value : [value]).filter((entry) => entry === 0 || Boolean(entry)).map(clean);
+    return {
+      label,
+      inline: Boolean(label) && (!values.length || (!Array.isArray(value) && !String(value).includes('\n'))),
+      value: values.map((line, index) => format ? `${index + 1}. ${line}` : Array.isArray(value) ? `• ${line}` : line).join('\n') || 'Chưa có thông tin từ nguồn.',
+    };
+  };
+  const compilation = content.kind === 'Compilation' && Array.isArray(content.entries);
+  const sourceList = [...sources.values()].join('\n') || 'Chưa có tài liệu được ghi nhận.';
+  const diagramBlocks = (entry) => {
+    const figures = useCaseDiagrams(entry);
+    return figures.length ? figures.map((figure) => ({ figure })) : [{ value: 'Cần xác định actor để vẽ sơ đồ.' }];
+  };
+  const entryBlocks = (entry, number, name, level) => [
+    { heading: `${number}. ${name}`, level },
+    ...sections.flatMap(({ title: sectionTitle, fields, diagram }, index) => [
+      { heading: `${number}.${index + 1}. ${sectionTitle}`, level: level + 1 },
+      ...(diagram ? diagramBlocks(entry) : fields.map((field) => fieldBlock(entry, field))),
+    ]),
+  ];
+  const entryName = (code, name) => [code, name].filter(Boolean).map(clean).join(' · ');
+  const indexRows = compilation ? content.entries.map(({ code, sourceIds, content: entry }, index) => [`3.${index + 1} · ${clean(code)}`, clean(entry.name || entry.title), sourceIds.map((id) => sources.get(id)).filter(Boolean).join('\n')]) : [];
+  const actors = compilation && isUseCase ? [...new Set(content.entries.flatMap(({ content: entry }) => [entry.actor, ...(entry.secondaryActors || [])]).filter(Boolean).map(clean))] : [];
+  const blocks = compilation ? [
+    { heading: '1. Phạm vi và căn cứ', level: 1 },
+    { value: `Bộ đặc tả gồm ${content.entries.length} mục, dẫn xuất từ ${sources.size} mục nguồn đã xác nhận. Các phần chưa có dữ kiện được ghi rõ để rà soát.\n\n${sourceList}` },
+    ...(actors.length ? [{ label: 'Tác nhân', value: actors.join('\n') }] : []),
+    { heading: '2. Danh mục và truy vết', level: 1 },
+    { table: [['Mục · Mã', 'Mục đặc tả', 'Tài liệu nguồn'], ...indexRows] },
+    { heading: '3. Đặc tả chi tiết', level: 1, pageBreak: true },
+    ...content.entries.flatMap(({ code, content: entry }, index) => entryBlocks(entry, `3.${index + 1}`, entryName(code, entry.name || entry.title), 2)),
+  ] : [
+    { heading: '1. Truy vết tài liệu đầu vào', level: 1 },
+    { value: sourceList },
+    ...entryBlocks(content, '2', entryName(content.code, title), 1),
+  ];
+  const kind = isUseCase ? 'ĐẶC TẢ USE CASE' : isUserStory ? 'TÀI LIỆU USER STORY' : 'ĐẶC TẢ REQUIREMENT';
+  const notice = 'Bản nháp AI · Chỉ dùng để chỉnh sửa và tải xuống';
+
+  if (format === 'docx' || format === 'doc') {
+    const paragraph = (text, options = {}, bold = false) => new Paragraph({ ...options, children: String(text).split('\n').map((line, i) => new TextRun({ text: line, break: i ? 1 : 0, font: 'Arial', bold })) });
+    const headingLevels = [HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3];
+    const children = [paragraph(kind), paragraph(title, { heading: HeadingLevel.TITLE }), paragraph(notice)];
+    for (const block of blocks) {
+      if (block.heading) {
+        children.push(paragraph(block.heading, { heading: headingLevels[block.level - 1], keepNext: true, pageBreakBefore: block.pageBreak }, true));
+        continue;
+      }
+      if (block.table) {
+        children.push(new Table({
+          width: { size: 100, type: WidthType.PERCENTAGE },
+          columnWidths: [1300, 3600, 5246],
+          rows: block.table.map((row, index) => new TableRow({ tableHeader: index === 0, children: row.map((value) => new TableCell({
+            shading: { fill: index === 0 ? 'E8EEF7' : 'FFFFFF' },
+            margins: { top: 70, bottom: 70, left: 100, right: 100 },
+            children: [paragraph(value)],
+          })) })),
+        }));
+        continue;
+      }
+      if (!block.figure) {
+        if (block.inline) {
+          children.push(new Paragraph({
+            spacing: { after: 90 },
+            children: [new TextRun({ text: `${block.label}: `, bold: true, font: 'Arial' }), new TextRun({ text: block.value, font: 'Arial' })],
+          }));
+        } else {
+          if (block.label) children.push(paragraph(block.label, { keepNext: true }, true));
+          children.push(paragraph(block.value, { spacing: { after: 90 } }));
+        }
+        continue;
+      }
+      const { figure } = block;
+      // Word versions supporting SVG display the vector; the caption also identifies the actors.
+      const transparentPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=', 'base64');
+      const caption = `Actor: ${figure.actors.join(', ')}`;
+      children.push(new Paragraph({ keepNext: true, children: [new ImageRun({ type: 'svg', data: diagramSvg(figure), fallback: { type: 'png', data: transparentPng }, transformation: { width: 620, height: Math.round(620 * figure.height / figure.width) }, altText: { title: 'Sơ đồ Use Case', name: 'Use Case UML', description: caption } })] }), paragraph(caption));
+    }
+    const buffer = await Packer.toBuffer(new Document({ sections: [{ properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 880, bottom: 880, left: 880, right: 880 } } }, children }] }));
+    return { buffer, mime: DOCX_MIME, ext: 'docx' };
+  }
+
+  const font = resolvePdfFont();
+  if (!font) throw new Error('Không tìm thấy font Unicode cho PDF.');
+  const pdfDoc = new PDFDocument({ size: 'A4', margin: 44, info: { Title: title } });
+  const chunks = [];
+  pdfDoc.on('data', (chunk) => chunks.push(chunk));
+  const completed = new Promise((resolve, reject) => { pdfDoc.once('end', () => resolve(Buffer.concat(chunks))); pdfDoc.once('error', reject); });
+  const width = pdfDoc.page.width - 88;
+  const reserve = (height) => { if (pdfDoc.y + height > pdfDoc.page.height - 44) pdfDoc.addPage(); };
+  const drawIndex = (block) => {
+    const columns = [100, 155, width - 255];
+    const lineHeight = (row) => Math.max(...row.map((cell, index) => pdfDoc.heightOfString(cell, { width: columns[index] - 12 }))) + 12;
+    const drawRow = (row, header) => {
+      const y = pdfDoc.y;
+      const height = lineHeight(row);
+      let x = 44;
+      row.forEach((cell, index) => {
+        pdfDoc.rect(x, y, columns[index], height).fillAndStroke(header ? '#E8EEF7' : '#FFFFFF', '#CBD5E1');
+        pdfDoc.fillColor('#172554').text(cell, x + 6, y + 6, { width: columns[index] - 12, height: height - 10 });
+        x += columns[index];
+      });
+      pdfDoc.x = 44;
+      pdfDoc.y = y + height;
+    };
+    reserve(55);
+    pdfDoc.fontSize(9);
+    const [header, ...body] = block.table;
+    drawRow(header, true);
+    for (const row of body) {
+      if (pdfDoc.y + lineHeight(row) > pdfDoc.page.height - 44) {
+        pdfDoc.addPage();
+        drawRow(header, true);
+      }
+      drawRow(row, false);
+    }
+  };
+  pdfDoc.font(font).fontSize(10).fillColor('#475569').text(kind);
+  pdfDoc.moveDown(0.25).fontSize(22).fillColor('#172554').text(title);
+  pdfDoc.moveDown(0.3).fontSize(10).fillColor('#475569').text(notice).moveDown();
+  for (const [index, block] of blocks.entries()) {
+    if (block.heading) {
+      if (block.pageBreak) pdfDoc.addPage();
+      const next = blocks[index + 1];
+      const minimumSpace = next?.heading ? 135 : 75;
+      reserve(next?.figure ? next.figure.height + 50 : minimumSpace);
+      pdfDoc.fontSize(17 - 2 * block.level).fillColor('#172554').text(block.heading, 44, pdfDoc.y, { width }).moveDown(0.45);
+      continue;
+    }
+    if (block.table) {
+      drawIndex(block);
+      continue;
+    }
+    if (!block.figure) {
+      reserve(40);
+      pdfDoc.fontSize(10);
+      if (block.inline) pdfDoc.fillColor('#172554').text(`${block.label}: `, 44, pdfDoc.y, { width, lineGap: 2, continued: true });
+      else if (block.label) pdfDoc.fillColor('#172554').text(block.label, 44, pdfDoc.y, { width }).moveDown(0.1);
+      pdfDoc.fillColor('#334155').text(block.value, { width, lineGap: 2 }).moveDown(0.45);
+      continue;
+    }
+    const { figure } = block;
+    reserve(figure.height + 36);
+    const top = pdfDoc.y;
+    pdfDoc.save().translate(44, top).strokeColor('#334155').lineWidth(1.1);
+    for (const [kind, x, y, a, b] of figure.shapes) {
+      if (kind === 'line') pdfDoc.moveTo(x, y).lineTo(a, b).stroke();
+      else if (kind === 'rect') pdfDoc.rect(x, y, a, b).stroke();
+      else if (kind === 'ellipse') pdfDoc.ellipse(x, y, a, b).stroke();
+      else {
+        pdfDoc.fontSize(10).fillColor('#172554');
+        pdfDoc.text(a, x - pdfDoc.widthOfString(a) / 2, y - 5, { lineBreak: false });
+      }
+    }
+    pdfDoc.restore();
+    pdfDoc.x = 44;
+    pdfDoc.y = top + figure.height + 12;
+  }
+  pdfDoc.end();
+  return { buffer: await completed, mime: 'application/pdf', ext: 'pdf' };
+}
 async function exportTestCases(cases) {
   if (!Array.isArray(cases) || !cases.length) throw new Error('Cần ít nhất một Test Case để xuất Excel.');
   return { buffer: await testCaseExecutionWorkbook(cases), mime: XLSX_MIME, ext: 'xlsx' };
 }
-module.exports = { exportArtifact, exportTestCases };
+module.exports = { exportArtifact, exportTestCases, exportDerivedArtifact };

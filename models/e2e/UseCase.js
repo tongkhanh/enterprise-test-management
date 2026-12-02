@@ -14,6 +14,7 @@ const useCaseSchema = new Schema({
   secondaryActors: { type: [String], default: [] },
   scope: { type: String, default: '', maxlength: 500 }, level: { type: String, default: 'User-goal', maxlength: 100 },
   stakeholders: { type: [String], default: [] }, specialRequirements: { type: [String], default: [] },
+  minimumGuarantees: { type: [String], default: [] },
   summary: { type: String, default: '', maxlength: 3000 },
   trigger: { type: String, default: '', maxlength: 1000 },
   preconditions: { type: [String], default: [] }, mainFlow: { type: [String], default: [] },
@@ -36,4 +37,6 @@ const useCaseSchema = new Schema({
   evidence: { type: Schema.Types.Mixed, default: {} }, createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
 }, { timestamps: true, collection: 'e2e_use_cases' });
 useCaseSchema.index({ project: 1, status: 1 });
+require('../../services/functionalGroupingService').functionalGrouping(useCaseSchema);
+
 module.exports = mongoose.model('UseCase', useCaseSchema);

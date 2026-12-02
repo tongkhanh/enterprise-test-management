@@ -1,0 +1,53 @@
+{
+  "UseCase": [
+    {
+      "title": "Tổng quan và tác nhân",
+      "fields": [["scope", "Phạm vi hệ thống"], ["level", "Cấp mục tiêu"], ["summary", "Mô tả và mục tiêu"], ["actor", "Actor chính"], ["secondaryActors", "Actor phụ"], ["stakeholders", "Bên liên quan"]]
+    },
+    {
+      "title": "Kích hoạt và điều kiện",
+      "fields": [["trigger", "Điều kiện kích hoạt"], ["preconditions", "Tiền điều kiện"], ["postconditions", "Bảo đảm khi thành công"], ["minimumGuarantees", "Bảo đảm tối thiểu khi thất bại"]]
+    },
+    {
+      "title": "Luồng tương tác",
+      "fields": [["mainFlow", "Luồng chính", "main"], ["alternateFlows", "Luồng thay thế", "alternate"], ["exceptionFlows", "Luồng ngoại lệ", "exception"]]
+    },
+    {
+      "title": "Quy tắc và ràng buộc",
+      "fields": [["businessRules", "Quy tắc nghiệp vụ"], ["specialRequirements", "Yêu cầu đặc biệt"], ["risk", "Mức rủi ro"], ["assumptions", "Giả định và điểm cần xác nhận"], ["dependencies", "Phụ thuộc"]]
+    },
+    { "title": "Sơ đồ Use Case UML", "diagram": true }
+  ],
+  "UserStory": [
+    {
+      "title": "Nhu cầu và giá trị nghiệp vụ",
+      "fields": [["description", "Nội dung User Story"], ["businessValue", "Giá trị nghiệp vụ"], ["priority", "Độ ưu tiên"], ["storyPoints", "Story Points"]]
+    },
+    {
+      "title": "Phạm vi và ràng buộc",
+      "fields": [["inScope", "Trong phạm vi"], ["outOfScope", "Ngoài phạm vi"], ["assumptions", "Giả định và điểm cần xác nhận"], ["dependencies", "Phụ thuộc"]]
+    },
+    {
+      "title": "Tiêu chí chấp nhận",
+      "fields": [["acceptanceCriteria", null, "ordered"]]
+    },
+    {
+      "title": "Điều kiện sẵn sàng và hoàn thành",
+      "fields": [["definitionOfReady", "Điều kiện sẵn sàng"], ["definitionOfDone", "Điều kiện hoàn thành"]]
+    }
+  ],
+  "Requirement": [
+    {
+      "title": "Tổng quan yêu cầu",
+      "fields": [["requirementId", "Mã Requirement"], ["type", "Loại yêu cầu"], ["priority", "Độ ưu tiên"], ["description", "Mô tả yêu cầu"], ["objective", "Mục tiêu"], ["actors", "Actor"]]
+    },
+    {
+      "title": "Phạm vi và ràng buộc",
+      "fields": [["inScope", "Trong phạm vi"], ["outOfScope", "Ngoài phạm vi"], ["businessRules", "Quy tắc nghiệp vụ"], ["nonFunctionalRequirements", "Yêu cầu phi chức năng"], ["assumptions", "Giả định và điểm cần xác nhận"], ["dependencies", "Phụ thuộc"]]
+    },
+    {
+      "title": "Tiêu chí chấp nhận",
+      "fields": [["acceptanceCriteria", null, "ordered"]]
+    }
+  ]
+}

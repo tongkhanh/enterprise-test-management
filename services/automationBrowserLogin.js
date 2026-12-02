@@ -4,7 +4,7 @@ const marker = 'ETMS_BROWSER_LOGIN';
 const usesNativeLogin = (code) => code.includes(marker);
 const needsLogin = (testCase) => Boolean(testCase.preparation?.role && testCase.preparation.role !== 'guest');
 
-async function browserLoginVariables(environment, profile, engine, translate = (url) => url) {
+async function browserLoginVariables(environment, profile, engine, translate = (url) => url, suffix = '') {
   const { username, password } = await loginConfiguration(environment._id, profile);
   const config = {
     loginUrl: translate(sameOriginUrl(profile.loginPath, environment.targetUrl).href),
@@ -16,8 +16,7 @@ async function browserLoginVariables(environment, profile, engine, translate = (
     username,
     password,
   };
-  if (engine === 'Cypress') return { CYPRESS_ETMS_BROWSER_LOGIN: JSON.stringify(config) };
-  return { [marker]: JSON.stringify(config) };
+  return { [(engine === 'Cypress' ? 'CYPRESS_' : '') + marker + suffix]: JSON.stringify(config) };
 }
 
 const snippets = {
@@ -106,10 +105,10 @@ const snippets = {
     END`,
 };
 
-function browserLoginSource(engine, testCase) {
+function browserLoginSource(engine, testCase, suffix = '') {
   if (!needsLogin(testCase)) return '';
   const prefix = engine === 'RobotFramework' ? '    #' : '    //';
-  return `${prefix} Bắt đầu đăng nhập Environment\n${snippets[engine]}\n${prefix} Kết thúc đăng nhập Environment\n`;
+  return `${prefix} Bắt đầu đăng nhập Environment\n${snippets[engine].replaceAll(marker, marker + suffix)}\n${prefix} Kết thúc đăng nhập Environment\n`;
 }
 
 const robotLoginKeyword = `\n*** Keywords ***

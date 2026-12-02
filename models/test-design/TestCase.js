@@ -270,4 +270,6 @@ testCaseSchema.index({ linkedRequirements: 1 });
 testCaseSchema.index({ linkedUserStories: 1 });
 testCaseSchema.index({ linkedUseCases: 1 });
 
+require('../../services/functionalGroupingService').functionalGrouping(testCaseSchema);
+
 module.exports = mongoose.model('TestCase', testCaseSchema);

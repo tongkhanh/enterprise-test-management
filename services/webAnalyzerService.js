@@ -163,7 +163,14 @@ const extractPageStructure = (page) => page.evaluate(() => {
     name: trim(form.getAttribute('name') || form.getAttribute('aria-label') || form.id, 200), method: (form.method || 'get').toUpperCase(), action: trim(form.action, 1000),
     inputNames: [...form.querySelectorAll('input, textarea, select')].slice(0, 50).map((field) => trim(field.getAttribute('name') || labelFor(field), 200)).filter(Boolean),
   }));
-  const headings = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')].filter(visible).slice(0, 100).map((element) => ({ level: Number(element.getAttribute('aria-level')) || Number(element.tagName.slice(1)) || null, text: trim(element.textContent, 500) }));
+  const headings = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')].filter(visible).slice(0, 100).map((element) => {
+    const tag = element.tagName.toLowerCase();
+    return {
+      level: Number(element.getAttribute('aria-level')) || Number(element.tagName.slice(1)) || null,
+      text: trim(element.textContent, 500),
+      cssLocator: stableCssFor(element) || (document.querySelectorAll(tag).length === 1 ? { strategy: 'css', value: tag } : null),
+    };
+  });
   const landmarks = [...document.querySelectorAll('main,nav,header,footer,aside,[role="main"],[role="navigation"],[role="dialog"],[role="alert"]')].filter(visible).slice(0, 60).map((element) => ({ role: element.getAttribute('role') || element.tagName.toLowerCase(), label: trim(element.getAttribute('aria-label') || element.getAttribute('aria-labelledby') || '', 300), text: trim(element.textContent, 500) }));
   const meta = [...document.querySelectorAll('meta[name],meta[property]')].slice(0, 50).map((element) => ({ name: trim(element.getAttribute('name') || element.getAttribute('property'), 200), content: trim(element.content, 500) }));
   return {
@@ -175,7 +182,7 @@ const extractPageStructure = (page) => page.evaluate(() => {
   };
 });
 
-const analyzeWebPage = async ({ targetUrl, viewport, userAgent, artifactNamespace = 'anonymous', allowPrivate, login, sessionOnly = false }) => {
+const analyzeWebPage = async ({ targetUrl, viewport, userAgent, artifactNamespace = 'anonymous', allowPrivate, login, sessionOnly = false, verification, observe }) => {
   if (activeAnalyses >= MAX_CONCURRENT_ANALYSES) throw new AppError('Web Analyzer đang bận. Vui lòng thử lại sau.', 429);
   activeAnalyses += 1;
   const analysisId = randomUUID();
@@ -207,7 +214,7 @@ const analyzeWebPage = async ({ targetUrl, viewport, userAgent, artifactNamespac
     await context.route('**/*', async (route) => {
       const requestUrl = route.request().url();
       if (/^(data|blob|about):/i.test(requestUrl)) return route.continue();
-      if (login && new URL(requestUrl).origin !== validatedUrl.origin) return route.abort('blockedbyclient');
+      if ((login || observe) && new URL(requestUrl).origin !== validatedUrl.origin) return route.abort('blockedbyclient');
       try { await validateRequestUrl(requestUrl); return route.continue(); }
       catch (error) { pushLimited(failedRequests, { url: cleanUrlForLog(requestUrl), method: route.request().method(), reason: `Blocked: ${error.message}` }); return route.abort('blockedbyclient'); }
     });
@@ -239,7 +246,7 @@ const analyzeWebPage = async ({ targetUrl, viewport, userAgent, artifactNamespac
         if (error instanceof AppError) throw error;
         throw new AppError(`Đăng nhập thất bại ở bước ${phase}. Kiểm tra hồ sơ đăng nhập và tài khoản thử nghiệm.`, 422);
       }
-      if (sessionOnly) return await context.storageState();
+      if (sessionOnly && !verification?.selector) return await context.storageState();
     }
     page.on('console', (message) => {
       if (['error', 'warning'].includes(message.type())) pushLimited(consoleMessages, { type: message.type(), text: message.text().slice(0, 2000), location: cleanUrlForLog(message.location()?.url || '') });
@@ -249,9 +256,23 @@ const analyzeWebPage = async ({ targetUrl, viewport, userAgent, artifactNamespac
     page.on('response', (response) => { if (response.status() >= 400) pushLimited(httpErrors, { url: cleanUrlForLog(response.url()), status: response.status(), statusText: response.statusText(), resourceType: response.request().resourceType() }); });
 
     const startedAt = Date.now();
-    const response = await page.goto(validatedUrl.toString(), { waitUntil: 'domcontentloaded' });
+    const response = await (observe?.useLoginDestination && login ? Promise.resolve(null) : page.goto(validatedUrl.toString(), { waitUntil: 'domcontentloaded' }));
+    if (observe) {
+      if (response && !response.ok()) throw new AppError('Không mở được màn hình bắt đầu.', 422);
+      return await observe.run(page, async () => {
+        if (new URL(page.url()).origin !== validatedUrl.origin) throw new AppError('Màn hình đã rời website kiểm thử.', 422);
+        return extractPageStructure(page);
+      });
+    }
     if (sessionOnly) {
       if (!response?.ok()) throw new AppError(`Environment phản hồi HTTP ${response?.status() || '?'}.`, 422);
+      if (verification?.selector) {
+        try {
+          const control = page.locator(verification.selector);
+          await control.waitFor({ state: 'visible', timeout: 7000 });
+          if (verification.expected && !(await control.innerText()).includes(verification.expected)) throw new Error();
+        } catch { throw new AppError('Chưa xác minh được điều kiện chuẩn bị trên website.', 422); }
+      }
       return { reachable: true };
     }
     await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => null);

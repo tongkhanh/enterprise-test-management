@@ -34,14 +34,9 @@
 /* Keep workflow controls and explanatory text free from decorative overlap. */
 .e2e-workflow .glass-card::before, .e2e-workflow .glass-card::after, .e2e-workflow .card-scene { display: none; }
 .e2e-workflow .glass-card:hover { transform: none; }
-.orb-stage { width: 168px; height: 108px; perspective: 700px; pointer-events: auto; }
-.orb-scene { position: relative; width: 100%; height: 100%; transform-style: preserve-3d; transition: transform .18s ease-out; }
-.orb-core { position: absolute; left: 52px; top: 21px; width: 66px; height: 66px; border-radius: 50%; background: radial-gradient(circle at 30% 28%, #fff 0 3%, #d9d0ff 12%, #8b5cf6 42%, #302060 76%); box-shadow: 0 0 34px rgba(139,92,246,.65); transform: translateZ(22px); }
-.orb-ring { position: absolute; left: 25px; top: 35px; width: 118px; height: 43px; border: 1px solid rgba(255,255,255,.75); border-radius: 50%; box-shadow: 0 0 16px rgba(96,165,250,.45); transform-style: preserve-3d; }
-.orb-ring-a { transform: rotateX(70deg) rotateZ(12deg) translateZ(8px); }.orb-ring-b { transform: rotateX(70deg) rotateZ(72deg) translateZ(8px); }.orb-ring-c { transform: rotateX(70deg) rotateZ(132deg) translateZ(8px); }
 @keyframes mesh-drift { from { transform: translate3d(0,0,0) scale(1); } to { transform: translate3d(-4rem,3rem,0) scale(1.15); } }
 @keyframes card-prism { 0%,100% { transform:rotateX(60deg) rotateZ(24deg) translate3d(0,0,0); } 50% { transform:rotateX(30deg) rotateZ(128deg) translate3d(-19px,-13px,28px); } } @keyframes card-orb { to { transform:translate3d(21px,28px,20px) scale(1.2); } }
-@media (prefers-reduced-motion: reduce) { .app-mesh::before,.app-mesh::after,.glass-card::before,.glass-card::after { animation: none; }.glass-card,.orb-scene { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .app-mesh::before,.app-mesh::after,.glass-card::before,.glass-card::after { animation: none; }.glass-card { transition: none; } }
 
 /* Interactive hero: a visible, GPU-friendly 3D scene without an external Spline runtime. */
 .e2e-visual-hero { position: relative; isolation: isolate; min-height: 250px; overflow: hidden; border: 1px solid rgba(255,255,255,.32); border-radius: 24px; background: linear-gradient(125deg,#24105f 0%,#5134b9 35%,#116a9b 100%); box-shadow: 0 28px 65px -35px rgba(49, 28, 137, .8); }
@@ -111,7 +106,6 @@
 .planning-workspace > .glass-card.text-slate-900 { display: flex; flex-direction: column; background: #0b1220!important; color: #f8fafc!important; border-color: #334155!important; }
 .planning-workspace > .glass-card.text-slate-900 > div { order: 3; }
 .planning-workspace > .glass-card.text-slate-900 > .card-scene + div { order: 1; background: linear-gradient(105deg,#111827,#172554 58%,#164e63)!important; border-color: #334155!important; }
-.planning-workspace > .glass-card.text-slate-900 > .card-scene + div + div { display: none!important; }
 .planning-workspace > .glass-card.text-slate-900 > .roadmap-read-view { display: block!important; order: 2; }
 .planning-workspace > .glass-card.text-slate-900 > div.space-y-2.border-t { order: 4; }
 .planning-workspace > .glass-card.text-slate-900 details { background: #111827!important; border-color: #334155!important; box-shadow: none!important; }

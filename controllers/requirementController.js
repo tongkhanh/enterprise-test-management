@@ -1,16 +1,11 @@
-const { User, UserStory, UserStoryDocument, UseCase, Comment, DesignMockup, Notification, ProjectMembership } = require('../models');
+const mongoose = require('mongoose');
+const { User, UserStory, UserStoryDocument, UseCase, Comment, DesignMockup, Notification, ProjectMembership, SystemProfile, Requirement, DocumentImportBatch } = require('../models');
 const { AppError, list, getById, send } = require('../utils/http');
 const { getAccessibleProjectIds, assertProjectAccess } = require('../services/projectAccessService');
-const { removeStoredDocument } = require('../services/documentExtractionService');
+const { removeStoredDocument, assertUniqueImportCodes, sha256 } = require('../services/documentExtractionService');
+const { normalizeGroup } = require('../services/functionalGroupingService');
 const { evaluateUserStory, qualityErrorDetails } = require('../services/documentQualityService');
-const { authorizeArtifactApproval, roleHasResponsibility } = require('../services/approvalPolicyService');
-
-const BUSINESS_ROLES = new Set(['Owner', 'Business_Owner', 'Product_Owner', 'Business_Analyst']);
-const QA_REVIEW_ROLES = new Set(['Owner', 'QA', 'QA_Manager', 'Tester']);
-const hasProjectRole = ({ workspaceRole, membership }, roles) => {
-  const responsibility = roles === BUSINESS_ROLES ? 'Business' : 'QA';
-  return roleHasResponsibility(workspaceRole, responsibility) || roleHasResponsibility(membership?.role, responsibility);
-};
+const { authorizeArtifactApproval, getProjectApprovalContext, resolveProjectArtifactEligibility } = require('../services/approvalPolicyService');
 const approvalState = (story) => ({
   business: story.businessApprovalStatus || (story.approvalStatus === 'Approved' ? 'BusinessConfirmed' : 'NotConfirmed'),
   qa: story.qaTestabilityStatus || (story.approvalStatus === 'Approved' ? 'Testable' : 'NotReviewed'),
@@ -35,7 +30,8 @@ const listStories = async (req, res) => {
   const projectIds = [...new Set(data.map((story) => String(story.project?._id || story.project)).filter(Boolean))];
   const viewerAccessByProject = new Map(await Promise.all(projectIds.map(async (projectId) => {
     const access = await assertProjectAccess(req.user, projectId);
-    return [projectId, access];
+    const approval = await getProjectApprovalContext(projectId);
+    return [projectId, { access, approval }];
   })));
   const memberships = data.length ? await ProjectMembership.find({
     project: { $in: [...new Set(data.map((story) => String(story.project?._id || story.project)).filter(Boolean))] },
@@ -47,15 +43,22 @@ const listStories = async (req, res) => {
     const project = story.project;
     const creator = story.createdBy?._id || story.createdBy;
     const membership = membershipByCreator.get(`${project?._id || project}:${creator}`);
-    const viewerAccess = viewerAccessByProject.get(String(project?._id || project));
+    const { access, approval } = viewerAccessByProject.get(String(project?._id || project)) || {};
+    const policy = (responsibility) => approval
+      ? resolveProjectArtifactEligibility({ actorId: req.user._id, creatorId: creator, responsibility }, approval)
+      : { canApprove: false };
+    const business = policy('Business');
+    const qa = policy('QA');
     return {
       ...story,
       quality: evaluateUserStory(story),
       viewerPermissions: {
-        canConfirmBusiness: Boolean(viewerAccess && hasProjectRole(viewerAccess, BUSINESS_ROLES)),
-        canReviewQaTestability: Boolean(viewerAccess && hasProjectRole(viewerAccess, QA_REVIEW_ROLES)),
-        projectRole: viewerAccess?.membership?.role || null,
-        workspaceRole: viewerAccess?.workspaceRole || null,
+        canConfirmBusiness: business.canApprove,
+        canReviewQaTestability: qa.canApprove,
+        businessApproval: business,
+        qaApproval: qa,
+        projectRole: access?.membership?.role || null,
+        workspaceRole: access?.workspaceRole || null,
       },
       workflowContext: { workspace: project?.workspace || null, project: project || null, teams: membership?.teams || [] },
     };
@@ -91,6 +94,96 @@ const createStory = async (req, res) => {
   const linkedUseCases = [...new Set([...(req.body.e2e?.useCases || []), ...(req.body.e2e?.useCase ? [req.body.e2e.useCase] : [])].map(String))];
   if (linkedUseCases.length) await UseCase.updateMany({ _id: { $in: linkedUseCases }, project: req.body.project }, { $addToSet: { userStories: story._id } });
   send(res, story, 201);
+};
+
+const importStories = async (req, res) => {
+  const { project, systemProfile, stories, document, reference, parentRequirements = [], externalReference = {} } = req.body;
+  const profile = await getById(SystemProfile, systemProfile);
+  await assertProjectAccess(req.user, profile.project);
+  if (String(profile.project) !== String(project)) throw new AppError('Đợt tạo tài liệu không thuộc Project đã chọn.', 400);
+  if (!Array.isArray(stories) || !stories.length || stories.some((story) => typeof story?.title !== 'string' || !story.title.trim())) {
+    throw new AppError('Mỗi User Story phải có tiêu đề.', 422);
+  }
+  if (!/^[a-f0-9]{64}$/i.test(document?.fileHash || '') || typeof document.fileName !== 'string' || !document.fileName.trim()) {
+    throw new AppError('Thông tin tệp nguồn User Story không hợp lệ.', 400);
+  }
+  const sourceText = (value, length) => typeof value === 'string' ? value.trim().slice(0, length) : '';
+  const sourceList = (value, count, length) => Array.isArray(value) ? value.slice(0, count).map((line) => sourceText(line, length)).filter(Boolean) : [];
+  const context = document.sharedContext;
+  const sharedContext = {
+    constraints: (Array.isArray(context?.constraints) ? context.constraints : []).slice(0, 100).map((row) => ({
+      code: sourceText(row?.code, 80), title: sourceText(row?.title, 300), description: sourceText(row?.description, 3000), references: sourceList(row?.references, 30, 500),
+    })).filter((row) => row.title && row.description),
+    confirmations: sourceList(context?.confirmations, 100, 2000),
+  };
+  if (!Array.isArray(parentRequirements)) throw new AppError('Requirement cha không hợp lệ.', 400);
+  const parentIds = [...new Set(parentRequirements.map(String))];
+  if (parentIds.some((id) => !mongoose.isValidObjectId(id)) || (parentIds.length && await Requirement.countDocuments({ _id: { $in: parentIds }, project: profile.project }) !== parentIds.length)) {
+    throw new AppError('Requirement cha phải thuộc cùng Project.', 400);
+  }
+  const system = externalReference.system || 'File';
+  const ids = stories.map((story) => ({ externalId: String(story.externalId || (stories.length === 1 ? externalReference.externalId || '' : '')).trim() }));
+  assertUniqueImportCodes(ids, 'externalId');
+  const lists = ['labels', 'inScope', 'outOfScope', 'nonFunctionalRequirements', 'businessRules', 'risks', 'assumptions', 'dependencies', 'definitionOfReady', 'definitionOfDone', 'testDataRequirements', 'dataRestrictions', 'sourceEvidence'];
+  const rows = stories.map((story, index) => {
+    const { externalId } = ids[index];
+    const identity = externalId ? ['code', externalId.toUpperCase()] : ['file', document.fileHash.toLowerCase(), index];
+    const documentImportKey = sha256(JSON.stringify([project, systemProfile, system, ...identity]));
+    const item = {
+      ...Object.fromEntries(lists.map((key) => [key, Array.isArray(story[key]) ? story[key].filter((entry) => typeof entry === 'string' && entry.trim()) : []])),
+      documentImportKey, project, reference, parentRequirements: parentIds, createdBy: req.user._id,
+      e2e: { systemProfile },
+      title: story.title.trim(),
+      description: String(story.description || '').trim(),
+      businessValue: String(story.businessValue || '').trim(),
+      functionalGroup: normalizeGroup(story.functionalGroup),
+      priority: story.priority,
+      storyPoints: story.storyPoints,
+      estimatedHours: story.estimatedHours,
+      source: 'ImportedDocument',
+      sourceDocument: {
+        fileName: sourceText(document.fileName, 255), documentType: 'UserStory', fileHash: document.fileHash, extractedAt: new Date(),
+        fieldNotes: Object.fromEntries(['priority', 'storyPoints', 'estimatedHours'].map((key) => [key, sourceText(story.sourceFieldNotes?.[key], 300)]).filter(([, note]) => note)),
+      },
+      externalReference: { system, externalId, version: externalReference.version, effectiveAt: externalReference.effectiveAt || null },
+      acceptanceCriteria: (Array.isArray(story.acceptanceCriteria) ? story.acceptanceCriteria : []).flatMap((entry) => {
+        const criteria = typeof entry?.criteria === 'string' ? entry.criteria.trim() : '';
+        return criteria ? [{ criteria, isCompleted: false }] : [];
+      }),
+      approvalStatus: 'Draft',
+    };
+    const missing = evaluateUserStory(item).requiredMissing;
+    if (missing.length) item.reviewNote = 'Cần bổ sung: ' + missing.map((field) => field.label).join(', ') + '.';
+    return item;
+  });
+  let created = [];
+  let skipped = 0;
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const existing = await UserStory.find({ project, source: 'ImportedDocument', 'e2e.systemProfile': systemProfile, 'externalReference.system': system,
+        $or: [{ documentImportKey: { $in: rows.map((row) => row.documentImportKey) } }, { 'externalReference.externalId': { $in: ids.map((item) => item.externalId).filter(Boolean) } }],
+      }).select('documentImportKey externalReference').session(session).lean();
+      const existingKeys = new Set(existing.map((item) => item.documentImportKey).filter(Boolean));
+      const existingCodes = new Set(existing.map((item) => item.externalReference?.externalId).filter(Boolean));
+      const pending = rows.filter((row) => !existingKeys.has(row.documentImportKey) && !existingCodes.has(row.externalReference.externalId));
+      skipped = rows.length - pending.length;
+      if (pending.length) {
+        const [batch] = await DocumentImportBatch.create([{
+          project, systemProfile, artifactType: 'UserStory', fileName: sourceText(document.fileName, 255),
+          fileHash: document.fileHash, detectedType: 'UserStory', sharedContext, artifactCount: pending.length, createdBy: req.user._id,
+        }], { session });
+        created = await UserStory.insertMany(pending.map((item) => ({ ...item, sourceDocument: { ...item.sourceDocument, importBatch: batch._id } })), { session });
+      } else created = [];
+    });
+  } catch (error) {
+    if (error.code === 11000) throw new AppError('Tệp đang được nhập trong một lượt khác. Hãy thử lại để đối chiếu các mục đã lưu.', 409);
+    throw error;
+  } finally {
+    await session.endSession();
+  }
+  const needsClarification = created.filter((story) => story.reviewNote).length;
+  send(res, { stories: created, skipped, quality: { needsClarification } }, created.length ? 201 : 200);
 };
 
 const updateStory = async (req, res) => {
@@ -159,13 +252,13 @@ const submitApprovalsBulk = async (req, res) => {
 
 const decideBusinessApproval = async (req, res) => {
   const story = await getById(UserStory, req.params.id);
-  const access = await assertProjectAccess(req.user, story.project);
-  if (!hasProjectRole(access, BUSINESS_ROLES)) throw new AppError('Chỉ Business Owner mới có thể xác nhận nghiệp vụ.', 403);
+  await assertProjectAccess(req.user, story.project);
   const decision = req.body.decision;
   if (!['BusinessConfirmed', 'BusinessRejected'].includes(decision)) throw new AppError('Quyết định nghiệp vụ không hợp lệ.', 400);
   if (story.businessApprovalStatus !== 'PendingBusinessConfirmation') throw new AppError('User Story chưa được gửi để xác nhận nghiệp vụ.', 409);
   if (decision === 'BusinessRejected' && !String(req.body.reviewNote || '').trim()) throw new AppError('Cần nêu lý do từ chối nghiệp vụ.', 400);
-  if (decision === 'BusinessConfirmed') story.businessApprovalException = await authorizeArtifactApproval({ projectId: story.project, actorId: req.user._id, creatorId: story.createdBy, responsibility: 'Business', reason: req.body.reviewNote });
+  const approval = await authorizeArtifactApproval({ projectId: story.project, actorId: req.user._id, creatorId: story.createdBy, responsibility: 'Business', reason: req.body.reviewNote });
+  if (decision === 'BusinessConfirmed') story.businessApprovalException = approval;
   story.businessApprovalStatus = decision; story.businessApprovedBy = decision === 'BusinessConfirmed' ? req.user._id : null; story.businessApprovedAt = decision === 'BusinessConfirmed' ? new Date() : null; story.businessDecisionNote = String(req.body.reviewNote || '').trim().slice(0, 2000);
   story.qaTestabilityStatus = 'NotReviewed'; story.qaReviewedBy = null; story.qaReviewedAt = null; story.qaReviewNote = '';
   story.approvalStatus = decision === 'BusinessRejected' ? 'Rejected' : 'Draft'; story.status = 'Backlog';
@@ -175,16 +268,16 @@ const decideBusinessApproval = async (req, res) => {
 
 const decideQaTestability = async (req, res) => {
   const story = await getById(UserStory, req.params.id);
-  const access = await assertProjectAccess(req.user, story.project);
-  if (!hasProjectRole(access, QA_REVIEW_ROLES)) throw new AppError('Chỉ QA Manager hoặc Owner mới có thể rà soát khả năng kiểm thử.', 403);
+  await assertProjectAccess(req.user, story.project);
   if (approvalState(story).business !== 'BusinessConfirmed') throw new AppError('Business Owner cần xác nhận nghiệp vụ trước khi QA rà soát khả năng kiểm thử.', 409);
   const decision = req.body.decision;
   if (!['Testable', 'NeedsClarification'].includes(decision)) throw new AppError('Quyết định QA không hợp lệ.', 400);
   if (decision === 'NeedsClarification' && !String(req.body.reviewNote || '').trim()) throw new AppError('Cần nêu nội dung cần làm rõ.', 400);
+  const approval = await authorizeArtifactApproval({ projectId: story.project, actorId: req.user._id, creatorId: story.createdBy, responsibility: 'QA', reason: req.body.reviewNote });
   if (decision === 'Testable') {
     const quality = evaluateUserStory(story);
     if (!quality.canApprove) throw new AppError(`User Story chưa đủ khả năng kiểm thử. Cần bổ sung: ${quality.requiredMissing.map((field) => field.label).join(', ')}.`, 400, qualityErrorDetails(quality));
-    story.qaApprovalException = await authorizeArtifactApproval({ projectId: story.project, actorId: req.user._id, creatorId: story.createdBy, responsibility: 'QA', reason: req.body.reviewNote });
+    story.qaApprovalException = approval;
   }
   story.qaTestabilityStatus = decision; story.qaReviewedBy = req.user._id; story.qaReviewedAt = new Date(); story.qaReviewNote = String(req.body.reviewNote || '').trim().slice(0, 2000);
   story.approvalStatus = decision === 'Testable' ? 'Approved' : 'Draft'; story.status = decision === 'Testable' ? 'Ready' : 'Backlog';
@@ -287,4 +380,4 @@ const deleteMockup = async (req, res) => {
   send(res, { _id: mockup._id });
 };
 
-module.exports = { listStories, getStory, createStory, updateStory, submitApproval, submitApprovalsBulk, decideApproval, decideBusinessApproval, decideQaTestability, deleteStory, addComment, updateComment, deleteComment, listMockups, createMockup, updateMockup, deleteMockup };
+module.exports = { listStories, getStory, createStory, importStories, updateStory, submitApproval, submitApprovalsBulk, decideApproval, decideBusinessApproval, decideQaTestability, deleteStory, addComment, updateComment, deleteComment, listMockups, createMockup, updateMockup, deleteMockup };

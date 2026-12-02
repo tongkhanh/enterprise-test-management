@@ -1,5 +1,9 @@
+import { flattenSuites, SavedCaseList } from "./TestSuiteWorkspace";
+import { CaseGenerationEvidence } from "./TestCaseGenerationEvidence";
+import { TestCaseWorkbookView, useTestCaseWorkbook } from "./TestCaseWorkbookView";
+import { ManualGroupedTestCase, testBasisGroup } from "./FunctionalGroups";
 /* eslint-disable no-unreachable */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   useInfiniteQuery,
   useMutation,
@@ -126,6 +130,7 @@ const profileToForm = (item) => ({
 const workflowStepIds = new Set([
   "requirement",
   "evidence",
+  "derived",
   "usecase",
   "story",
   "plan",
@@ -149,12 +154,6 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
   const user = useAuthStore((state) => state.user);
   const [project, setProject] = useState("");
   const ensuredScopeProject = useRef("");
-  const [activeStep, setActiveStep] = useState(() => {
-    const requestedStep = search.get("step");
-    if (search.get("run") && !executionStepIds.has(requestedStep)) return "execution";
-    if (workflowStepIds.has(requestedStep)) return requestedStep;
-    return search.get("mode") === "github" ? "evidence" : defaultStep;
-  });
   const [profile, setProfile] = useState(emptyProfile);
   const [profileEditor, setProfileEditor] = useState("create");
   const [profileMode, setProfileMode] = useState("SystemProfile");
@@ -224,7 +223,7 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
     onSuccess: (result) => {
       qc.setQueryData(["system-profiles", activeProject], (current = []) => [result, ...current.filter((item) => item._id !== result._id)]);
       setSelectedProfile(result._id);
-      setActiveStep("requirement");
+      setActiveStep("requirement", result._id);
       setCaseTarget({ requirementId: "", useCaseId: "", storyId: "", suiteId: "" });
       setUseCase(blankUseCase);
       toast.success(`Đã bắt đầu đợt ${result.workflow?.runNumber || "mới"}. Tài liệu cũ vẫn được giữ nguyên.`);
@@ -252,6 +251,33 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
     selectedProfile === null
       ? (profiles.data || [])[0]
       : (profiles.data || []).find((item) => item._id === selectedProfile);
+  const requestedStep = search.get("step");
+  const savedStep = currentProfile?.workflow?.lastStep;
+  const activeStep = requestedRun && !workflowStepIds.has(requestedStep)
+    ? "execution"
+    : workflowStepIds.has(requestedStep) ? requestedStep
+      : search.get("mode") === "github" ? "evidence"
+        : location.pathname === "/ai-generator" && workflowStepIds.has(savedStep) && !executionStepIds.has(savedStep)
+          ? savedStep
+          : defaultStep;
+
+  function stepLocation(step, profileId = currentProfile?._id) {
+    const query = new URLSearchParams(location.search);
+    query.set("step", step);
+    if (activeProject) query.set("project", activeProject);
+    if (profileId) query.set("profile", profileId);
+    return {
+      pathname: executionStepIds.has(step) ? "/test-execution" : "/ai-generator",
+      search: "?" + query.toString(),
+      hash: location.hash,
+    };
+  }
+
+  function setActiveStep(step, profileId) {
+    const target = stepLocation(step, profileId);
+    if (target.pathname !== location.pathname || target.search !== location.search) navigate(target);
+  }
+
   const useCases = useQuery({
     queryKey: ["use-cases", activeProject, currentProfile?._id],
     queryFn: () => e2eApi.useCases(activeProject, currentProfile?._id),
@@ -264,7 +290,7 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
   });
   const stories = useQuery({
     queryKey: ["e2e-stories", activeProject],
-    queryFn: () => catalogApi.stories(activeProject),
+    queryFn: () => catalogApi.allStories(activeProject),
     enabled: Boolean(activeProject),
   });
   const suites = useQuery({
@@ -279,7 +305,7 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
   });
   const e2eCases = useQuery({
     queryKey: ["e2e-cases", activeProject],
-    queryFn: () => testCaseApi.list(`project=${activeProject}&limit=100`),
+    queryFn: () => testCaseApi.listAll(activeProject),
     enabled: Boolean(activeProject),
   });
   const plans = useQuery({
@@ -580,39 +606,47 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
       for (const target of targets) {
         try {
           const plan = (plans.data || []).find((item) => {
+            if (request?.planId && item._id !== request.planId) return false;
             if (item.kind !== "TestPlan" || item.approvalStatus !== "Approved") return false;
             if (String(item.systemProfile?._id || item.systemProfile) !== String(currentProfile?._id)) return false;
             const ids = target.kind === "requirement" ? item.requirements : target.kind === "story" ? item.userStories : item.useCases;
             return (ids || []).some((id) => String(id?._id || id) === String(target.id));
           });
           if (!plan?._id) throw new Error("Không tìm thấy Test Plan đã duyệt chứa nguồn này.");
-          const body = { testSuiteId: caseTarget.suiteId || undefined, testPlanId: plan._id, generationConfig: request?.generationConfig, references: request?.references, environmentContext: request?.environmentContext };
+          const body = { testPlanId: plan._id, generationConfig: request?.generationConfig, references: request?.references, environmentContext: request?.environmentContext };
           const result = target.kind === "requirement" ? await e2eApi.generateCasesFromRequirement(target.id, body) : target.kind === "usecase" ? await e2eApi.generateCases(target.id, body) : await e2eApi.generateCasesFromStory(target.id, body);
           generated.push(...result);
         } catch (error) {
           failures.push({ ...target, message: error.message || "Không thể sinh Test Case." });
         }
       }
-      return { generated, failures, requested: targets.length, succeeded: targets.length - failures.length };
+      return { generated, failures, requested: targets.length, succeeded: targets.length - failures.length, profileId: currentProfile?._id };
     },
     onSuccess: (result) => {
-      if (result.generated.length) toast.success(`Đã tạo ${result.generated.length} Test Case Draft từ ${result.succeeded}/${result.requested} nguồn.`);
+      if (result.generated.length) toast.success(`Đã lưu ${result.generated.length} Test Case nháp.`, { description: "Mở bản nháp để kiểm tra và gửi duyệt. Case đã duyệt sẽ hiện trong Tổ chức Test Suite." });
       if (result.failures.length) toast.error(`${result.failures.length} nguồn chưa sinh được`, { description: result.failures.slice(0, 3).map((item) => item.message).join(" · ") });
       if (!result.generated.length && !result.failures.length) toast.info("Không còn nguồn nào cần sinh Test Case.");
       qc.invalidateQueries({ queryKey: ["e2e-cases"] });
+      qc.invalidateQueries({ queryKey: ["e2e-suites"] });
     },
     onError: (error) => toast.error(error.message),
   });
   const editCase = useMutation({
     mutationFn: ({ id, body }) => testCaseApi.update(id, body),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["e2e-cases"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["test-case-workbook"] });
+      return qc.invalidateQueries({ queryKey: ["e2e-cases"] });
+    },
     onError: (error) => toast.error(error.message),
   });
   const submitCase = useMutation({
     mutationFn: ({ id, body }) => testCaseApi.submitReview(id, body),
     onSuccess: (_, variables) => {
-      if (!variables?.silent) toast.success("Đã gửi Test Case cho QA review");
+      if (variables?.silent) return;
+      toast.success("Đã gửi Test Case cho QA review");
       qc.invalidateQueries({ queryKey: ["e2e-cases"] });
+      qc.invalidateQueries({ queryKey: ["test-case-workbook"] });
+      qc.invalidateQueries({ queryKey: ["approval-inbox"] });
     },
     onError: (error, variables) => {
       if (!variables?.silent) toast.error(error.message);
@@ -650,7 +684,7 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
     setProfileEditor("edit");
     setProfileMode(item.mode || "SystemProfile");
     setProfile(profileToForm(item));
-    setActiveStep(item.workflow?.lastStep || "requirement");
+    setActiveStep(item.workflow?.lastStep || "requirement", id);
     setCaseTarget({ requirementId: "", useCaseId: "", storyId: "", suiteId: "" });
     setUseCase(blankUseCase);
   };
@@ -659,13 +693,8 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
       setProfile(profileToForm(currentProfile));
       setProfileMode(currentProfile.mode || "SystemProfile");
       setProfileEditor("edit");
-      if (!search.get("step")) setActiveStep(currentProfile.workflow?.lastStep || "requirement");
     }
   }, [currentProfile?._id]);
-  useLayoutEffect(() => {
-    const routeStep = search.get("step");
-    if (workflowStepIds.has(routeStep) && routeStep !== activeStep) setActiveStep(routeStep);
-  }, [location.search]);
   useEffect(() => {
     if (
       currentProfile?._id &&
@@ -677,29 +706,13 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
     ) updateWorkflowProgress.mutate({ lastStep: activeStep });
   }, [activeStep, currentProfile?._id, currentProfile?.workflow?.status]);
   const _storyRevision = reviseStory;
+  // The route owns the selected step. This effect only fills in the current context.
+  const target = stepLocation(activeStep);
   useEffect(() => {
-    const query = new URLSearchParams(window.location.search);
-    let changed = false;
-    if (query.get("step") !== activeStep) {
-      query.set("step", activeStep);
-      changed = true;
+    if (target.pathname !== location.pathname || target.search !== location.search) {
+      navigate(target, { replace: true });
     }
-    if (activeProject && query.get("project") !== String(activeProject)) {
-      query.set("project", activeProject);
-      changed = true;
-    }
-    if (
-      currentProfile?._id &&
-      query.get("profile") !== String(currentProfile._id)
-    ) {
-      query.set("profile", currentProfile._id);
-      changed = true;
-    }
-    const targetPath = executionStepIds.has(activeStep) ? "/test-execution" : "/ai-generator";
-    const nextSearch = `?${query.toString()}`;
-    if (changed || location.pathname !== targetPath || location.search !== nextSearch)
-      navigate({ pathname: targetPath, search: nextSearch, hash: location.hash }, { replace: true });
-  }, [activeStep, activeProject, currentProfile?._id, location.pathname, location.search, location.hash, navigate]);
+  }, [target.pathname, target.search, target.hash, location.pathname, location.search, navigate]);
   return (
     <QAWorkflow
       {...{
@@ -745,6 +758,7 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
         submitStory,
         qaReviewStory,
         suites: scopedSuites,
+        projectSuites: suites,
         caseTarget,
         setCaseTarget,
         createSuite,
@@ -2066,12 +2080,145 @@ function StoryDraftCard({
     </>
   );
 }
+function TestCaseReviewPanel({ cases, profile, planName, latest, download, action, children }) {
+  const [view, setView] = useState("list");
+  const caseIds = latest ? cases.map((item) => item._id) : undefined;
+  const workbook = useTestCaseWorkbook(profile._id, caseIds, view === "excel");
+  const awaitingReview = cases.filter((item) => ["Draft", "NeedsReview", "Rejected"].includes(item.status)).length;
+  const approved = cases.filter((item) => ["Approved", "Active"].includes(item.status)).length;
+  const downloadWorkbook = () => download(
+    () => view === "excel" && workbook.data
+      ? Promise.resolve(workbook.data.response)
+      : testCaseApi.exportMany(caseIds, { systemProfileId: profile._id }),
+    `test-cases-${profile.name || "e2e"}${latest ? "-latest" : ""}.xlsx`,
+  );
+  return (
+    <section aria-label={latest ? "Test Case vừa sinh" : "Rà soát Test Case đã lưu"} className="mt-5 min-w-0 overflow-hidden rounded-2xl border border-violet-200 bg-white dark:border-violet-900 dark:bg-slate-950">
+      <header className="flex flex-wrap items-start justify-between gap-4 border-b-4 border-violet-600 bg-violet-50 px-4 py-4 dark:bg-violet-950/35 sm:px-5">
+        <div className="min-w-0">
+          <h3 className="break-words text-lg font-bold text-violet-950 dark:text-violet-100">{latest ? "Test Case vừa sinh" : "Test Case đã lưu"}</h3>
+          <p className="mt-1 break-words text-sm text-violet-900 dark:text-violet-200">{[profile.name, planName].filter(Boolean).join(" · ")}</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {action}
+          <Button type="button" variant="outline" disabled={view === "excel" && workbook.isPending} onClick={downloadWorkbook}><Download aria-hidden="true" className="h-4 w-4" />Tải Excel (.xlsx)</Button>
+        </div>
+      </header>
+      <div className="p-4 sm:p-5">
+        <dl className="grid gap-2 sm:grid-cols-3" aria-label="Tóm tắt Test Case">
+          {[
+            ["Tổng Test Case", cases.length, "border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-900"],
+            ["Cần rà soát", awaitingReview, "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100"],
+            ["Đã duyệt", approved, "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100"],
+          ].map(([label, count, tone]) => (
+            <div key={label} className={`flex flex-col-reverse rounded-xl border px-4 py-3 ${tone}`}><dt className="text-xs font-medium">{label}</dt><dd className="text-2xl font-bold tabular-nums">{count}</dd></div>
+          ))}
+        </dl>
+        <div role="group" aria-label="Chế độ xem Test Case" className="mt-4 flex w-fit flex-wrap gap-1 rounded-xl bg-violet-50 p-1 dark:bg-violet-950/35">
+          {[["list", "Danh sách Test Case"], ["excel", "Bảng tính Excel"]].map(([mode, label]) => (
+            <Button type="button" size="sm" key={mode} aria-pressed={view === mode}
+              variant={view === mode ? "default" : "ghost"} onClick={() => setView(mode)}>{label}</Button>
+          ))}
+        </div>
+        <div hidden={view !== "list"}>{children}</div>
+        {view === "excel" && <TestCaseWorkbookView workbook={workbook} />}
+      </div>
+    </section>
+  );
+}
+
+function ExpandedTestCaseReview({ testCase, profileId, comparisonCases, ...cardProps }) {
+  const [view, setView] = useState("excel");
+  const workbook = useTestCaseWorkbook(profileId, [testCase._id], view === "excel");
+  return (
+    <TestCaseCard testCase={testCase} inlineReview {...cardProps}
+      reviewControls={
+        <><CaseGenerationEvidence item={testCase} comparisonCases={comparisonCases} sources={cardProps.sources} />
+        <div className="flex flex-wrap items-center justify-between gap-2 border-y border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-950">
+          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">Xem Test Case</p>
+          <div role="group" aria-label="Chế độ xem của Test Case" className="flex flex-wrap gap-1">
+            {[["excel", "Bản Excel"], ["details", "Chi tiết Test Case"]].map(([mode, label]) => (
+              <Button key={mode} type="button" size="sm" variant={view === mode ? "default" : "ghost"}
+                aria-pressed={view === mode} onClick={() => setView(mode)}>{label}</Button>
+            ))}
+          </div>
+        </div></>
+      }
+      reviewPreview={view === "excel" && <div className="min-w-0 px-3 pb-4 sm:px-4"><TestCaseWorkbookView workbook={workbook} initialSheetIndex={1} /></div>}
+    />
+  );
+}
+
+const technicalReferenceLabels = {
+  "Figma/Wireframe": "Bản thiết kế Figma hoặc wireframe",
+  "UI Image": "Ảnh giao diện",
+  "BPMN/Flowchart": "Sơ đồ luồng hoặc BPMN",
+  "OpenAPI/Postman": "Đặc tả API (OpenAPI hoặc Postman)",
+  "Database Schema": "Sơ đồ cơ sở dữ liệu",
+  Architecture: "Sơ đồ kiến trúc hệ thống",
+  "User Manual": "Hướng dẫn sử dụng",
+  "Regulation/Standard": "Quy định hoặc tiêu chuẩn",
+  "Repository Snapshot": "Bản chụp mã nguồn",
+};
+
+function parseTechnicalReferenceLink(link) {
+  try {
+    const url = new URL(link);
+    return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+function suggestTechnicalReferenceType(file, url) {
+  if (file) {
+    if (/\.(?:png|jpe?g|webp)$/i.test(file.name)) return "UI Image";
+    if (/\.sql$/i.test(file.name)) return "Database Schema";
+    if (/\b(?:openapi|swagger|postman)(?:\b|_)/i.test(file.name)) return "OpenAPI/Postman";
+  }
+  if (url) {
+    if (/(^|\.)figma\.com$/i.test(url.hostname)) return "Figma/Wireframe";
+    if (/(^|\.)postman\.com$/i.test(url.hostname) || /\/(?:openapi|swagger)(?:[./_-]|$)/i.test(url.pathname)) return "OpenAPI/Postman";
+  }
+  return "";
+}
+
+function inheritedPlatformFields(requirement, specifications, systemName) {
+  const text = lines(requirement);
+  const rules = [
+    ["applicationType", /^(?:nền tảng(?: cần kiểm thử)?|platform|application type|loại ứng dụng)$/i, /\b(?:web application|mobile web|mobile app|desktop application)\b|ứng dụng (?:web|di động|máy tính)/i],
+    ["browsers", /trình duyệt|browser/i, /\b(?:chrome|chromium|firefox|safari|microsoft edge|ms edge)\b/i],
+    ["operatingSystems", /^(?:hệ điều hành(?: máy khách)?|os|operating system(?:s)?|client os)$/i, /\b(?:windows|macos|android|ios|linux)\b/i],
+    ["devices", /thiết bị|kích thước màn hình|viewport|screen size|device/i, /\b\d{3,4}\s*[x×]\s*\d{3,4}\b/i],
+    ["technicalConstraints", /ràng buộc kỹ thuật|điều kiện kỹ thuật|technical constraint/i, /^(?:ràng buộc kỹ thuật|điều kiện kỹ thuật|technical constraints?)\s*:/i],
+  ];
+  return Object.fromEntries(rules.map(([field, category, evidence]) => {
+    const structured = specifications.filter((item) => category.test(String(item.category || "").trim())).map((item) => item.specification);
+    const declared = text.filter((line) => evidence.test(line) && (field !== "operatingSystems" || !/\b(?:host|server|xampp)\b/i.test(line)));
+    const namedPlatform = field === "applicationType" && evidence.test(systemName || "") ? [systemName] : [];
+    return [field, [...new Set(structured.length ? structured : declared.length ? declared : namedPlatform)].join("\n")];
+  }));
+}
+
+function InheritedPlatformValue({ label, value }) {
+  return (
+    <div className="min-w-0 rounded-lg border border-slate-200 bg-slate-100 px-3 py-2.5 dark:border-slate-700 dark:bg-slate-900">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-sm font-semibold">{label}</p>
+        <Badge tone="green">Đã có trong Test Plan</Badge>
+      </div>
+      <p className="mt-1 whitespace-pre-wrap break-words text-sm text-slate-700 dark:text-slate-300">{value}</p>
+    </div>
+  );
+}
+
 function TestCaseStep({
   currentProfile,
   useCases,
   requirements,
   currentStories,
   designPlan,
+  suites,
   caseTarget,
   setCaseTarget,
   generateCases,
@@ -2082,33 +2229,47 @@ function TestCaseStep({
   submitCase,
   download,
   setActiveStep,
+  initialCaseTab = "generate",
 }) {
   const [generationMode, setGenerationMode] = useState(() => (caseTarget?.requirementId || caseTarget?.storyId || caseTarget?.useCaseId) ? "single" : "uncovered");
+  const queryClient = useQueryClient();
   const [selectedGroup, setSelectedGroup] = useState("");
+  const [caseTab, setCaseTab] = useState(initialCaseTab);
   const [generationConfig, setGenerationConfig] = useState({ generationMode: "logic", polarity: "both", detailLevel: "Standard", techniques: ["Equivalence Partitioning", "Boundary Value Analysis"], includeSecurity: false, includeAccessibility: false });
   const [reference, setReference] = useState({ type: "", title: "", url: "", version: "", notes: "" });
   const [references, setReferences] = useState([]);
   const [referenceMode, setReferenceMode] = useState("upload");
+  const [referenceGuide, setReferenceGuide] = useState(null);
+  const [referenceFile, setReferenceFile] = useState(null);
   const [selectedLibraryReferenceId, setSelectedLibraryReferenceId] = useState("");
   const technicalReferenceInputRef = useRef(null);
+  const referenceFileButtonRef = useRef(null);
+  const referenceLinkRef = useRef(null);
   const sourceSelectionRef = useRef(null);
+  const platformSectionRef = useRef(null);
+  const platformStartRef = useRef(null);
+  const referenceSectionRef = useRef(null);
+  const referenceLibraryRef = useRef(null);
   const [environmentContext, setEnvironmentContext] = useState({ applicationType: "", browsers: "", operatingSystems: "", devices: "", technicalConstraints: "" });
   const [planDetailTab, setPlanDetailTab] = useState("scope");
   const projectId = currentProfile?.project?._id || currentProfile?.project || "";
   const technicalReferencesQuery = useQuery({ queryKey: ["technical-references", projectId, currentProfile?._id], queryFn: () => e2eApi.technicalReferences(projectId, currentProfile?._id), enabled: Boolean(projectId && currentProfile?._id) });
   const attachReference = (item) => setReferences((current) => current.some((entry) => String(entry._id || "") === String(item._id || "") || (entry.type === item.type && entry.url && entry.url === item.url)) ? current : [...current, item]);
-  const resetReferenceDraft = () => setReference({ type: "", title: "", url: "", version: "", notes: "" });
+  const resetReferenceDraft = () => {
+    setReference({ type: "", title: "", url: "", version: "", notes: "" });
+    setReferenceFile(null);
+    setReferenceGuide(null);
+  };
   const uploadTechnicalReference = useMutation({
-    mutationFn: (file) => e2eApi.uploadTechnicalReference(projectId, currentProfile?._id, reference, file),
+    mutationFn: ({ file, form }) => e2eApi.uploadTechnicalReference(projectId, currentProfile?._id, form, file),
     onSuccess: (item) => { attachReference(item); resetReferenceDraft(); technicalReferencesQuery.refetch(); toast.success("Đã tải và gắn tài liệu kỹ thuật cho lần sinh này."); },
     onError: (error) => toast.error("Không thể tải tài liệu kỹ thuật", { description: error.message }),
   });
   const createTechnicalReferenceLink = useMutation({
-    mutationFn: () => e2eApi.createTechnicalReferenceLink({ project: projectId, systemProfile: currentProfile?._id, type: reference.type, title: reference.title, version: reference.version, url: reference.url }),
+    mutationFn: (form) => e2eApi.createTechnicalReferenceLink({ project: projectId, systemProfile: currentProfile?._id, type: form.type, title: form.title, version: form.version, url: form.url }),
     onSuccess: (item) => { attachReference(item); resetReferenceDraft(); technicalReferencesQuery.refetch(); toast.success("Đã kiểm tra và gắn liên kết tài liệu."); },
     onError: (error) => toast.error("Không thể thêm liên kết", { description: error.message }),
   });
-  if (!currentProfile) return <ProfileRequired />;
   const approvedUseCases = (useCases.data || []).filter(
     (item) => item.status === "Approved",
   );
@@ -2119,15 +2280,7 @@ function TestCaseStep({
   const plannedRequirements = approvedRequirements.filter((item) => planHas("requirements", item._id));
   const plannedStories = approvedStories.filter((item) => planHas("userStories", item._id));
   const plannedUseCases = approvedUseCases.filter((item) => planHas("useCases", item._id));
-  const featureFor = (kind, item) => {
-    if (kind === "requirement") return item.scope?.name || item.title || "Chưa phân nhóm";
-    if (kind === "usecase") return item.scope || item.name || "Chưa phân nhóm";
-    const linkedUseCaseId = item.e2e?.useCase || item.e2e?.useCases?.[0];
-    const linkedUseCase = plannedUseCases.find((entry) => String(entry._id) === String(linkedUseCaseId));
-    const linkedRequirementId = item.parentRequirements?.[0]?._id || item.parentRequirements?.[0] || item.e2e?.requirements?.[0]?._id || item.e2e?.requirements?.[0];
-    const linkedRequirement = plannedRequirements.find((entry) => String(entry._id) === String(linkedRequirementId));
-    return linkedUseCase?.scope || linkedUseCase?.name || linkedRequirement?.scope?.name || item.labels?.[0] || item.title || "Chưa phân nhóm";
-  };
+  const featureFor = (kind, item) => testBasisGroup(kind, item, plannedRequirements, plannedUseCases);
   const basisEntries = [
     ...plannedRequirements.map((item) => ({ kind: "requirement", id: item._id, item, label: `Requirement · ${item.requirementId} · ${item.title}`, group: featureFor("requirement", item) })),
     ...plannedStories.map((item) => ({ kind: "story", id: item._id, item, label: `User Story · ${item.externalReference?.externalId ? `${item.externalReference.externalId} · ` : ""}${item.title}`, group: featureFor("story", item) })),
@@ -2138,7 +2291,7 @@ function TestCaseStep({
     entries.filter((entry) => entry.kind === "usecase").forEach((entry) => { selected.push(entry); represented.add(String(entry.id)); (entry.item.requirements || []).forEach((value) => represented.add(String(value?._id || value))); (entry.item.userStories || []).forEach((value) => represented.add(String(value?._id || value))); });
     entries.filter((entry) => entry.kind === "story" && !represented.has(String(entry.id))).forEach((entry) => { selected.push(entry); represented.add(String(entry.id)); [...(entry.item.parentRequirements || []), ...(entry.item.e2e?.requirements || [])].forEach((value) => represented.add(String(value?._id || value))); });
     entries.filter((entry) => entry.kind === "requirement" && !represented.has(String(entry.id))).forEach((entry) => selected.push(entry));
-    return selected.map(({ kind, id }) => ({ kind, id }));
+    return selected.map(({ kind, id, group }) => ({ kind, id, group }));
   };
   const groups = [...new Set(basisEntries.map((entry) => entry.group))].sort((left, right) => left.localeCompare(right, "vi"));
   const coverageKey = (value) => String(value || "").normalize("NFKC").toLocaleLowerCase("vi").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -2156,48 +2309,92 @@ function TestCaseStep({
     if (!criteria.length) return true;
     return criteria.every((criterion) => relatedCases.some((item) => caseCoverageText(item).includes(coverageKey(criterion))));
   }).map((entry) => String(entry.id)));
-  const singleTargets = selectedBasis ? [{ kind: selectedBasis.split(":")[0], id: selectedBasis.split(":")[1] }] : [];
+  const singleTargets = basisEntries.filter((entry) => `${entry.kind}:${entry.id}` === selectedBasis);
   const generationTargets = generationMode === "single" ? singleTargets : generationMode === "feature" ? compactTargets(basisEntries.filter((entry) => entry.group === selectedGroup)) : compactTargets(basisEntries.filter((entry) => !covered.has(String(entry.id))));
+  const availableSuites = flattenSuites(suites.data || []).filter((suite) => !suite.systemProfile || String(suite.systemProfile._id || suite.systemProfile) === String(currentProfile?._id));
+  if (!currentProfile) return <ProfileRequired />;
+  const destinationSuites = availableSuites.filter((suite) => !suite.isDesignIntake);
   const validSelection = Boolean(
     (caseTarget.requirementId && approvedRequirements.some((item) => item._id === caseTarget.requirementId) && planHas("requirements", caseTarget.requirementId)) ||
     (caseTarget.storyId && approvedStories.some((item) => item._id === caseTarget.storyId) && planHas("userStories", caseTarget.storyId)) ||
     (caseTarget.useCaseId && approvedUseCases.some((item) => item._id === caseTarget.useCaseId) && planHas("useCases", caseTarget.useCaseId)),
   );
-  const generationSelectionReady = generationMode === "single" ? validSelection : generationTargets.length > 0;
+  const generationSelectionReady = (generationMode === "single" ? validSelection : generationTargets.length > 0);
   const generationBlockedReason = generationMode === "single"
     ? (!selectedBasis ? "Bạn chưa chọn nguồn chính trong Test Plan." : !validSelection ? "Nguồn đã chọn không còn hợp lệ hoặc chưa được xác nhận trong Test Plan." : "")
     : generationMode === "feature"
       ? (!selectedGroup ? "Bạn chưa chọn nhóm chức năng cần sinh Test Case." : !generationTargets.length ? "Nhóm chức năng này không có Test Basis hợp lệ trong Test Plan." : "")
       : (!generationTargets.length ? "Tất cả Test Basis trong Test Plan đã có Test Case truy vết." : "");
+  const planEnvironment = designPlan.environmentRequirements || designPlan.environment || "";
+  const planEnvironmentSpecs = (designPlan.environmentSpecifications || []).filter((item) => item?.specification);
+  const inheritedPlatform = inheritedPlatformFields(planEnvironment, planEnvironmentSpecs, designPlan.systemUnderTest?.name);
+  const firstEditablePlatform = Object.keys(environmentContext).find((field) => !inheritedPlatform[field]);
+  const manualPlatform = Object.fromEntries(Object.entries(environmentContext).filter(([field, value]) => !inheritedPlatform[field] && String(value || "").trim()));
   const requestCaseGeneration = () => {
     if (!generationSelectionReady) {
       sourceSelectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
       toast.error("Chưa thể sinh Test Case", { description: generationBlockedReason });
       return;
     }
-    generateCases.mutate({ targets: generationTargets, generationConfig: { ...generationConfig, scopeMode: generationMode }, references, environmentContext: { applicationType: environmentContext.applicationType, browsers: lines(environmentContext.browsers), operatingSystems: lines(environmentContext.operatingSystems), devices: lines(environmentContext.devices), technicalConstraints: environmentContext.technicalConstraints } });
+    const targets = generationTargets.map(({ id, kind }) => ({ id, kind }));
+    const platform = withTechnicalContext ? Object.fromEntries(Object.entries(manualPlatform).map(([field, value]) =>
+      [field, ["browsers", "operatingSystems", "devices"].includes(field) ? lines(value) : value],
+    )) : {};
+    generateCases.mutate({ targets, planId: designPlan._id, generationConfig: { ...generationConfig, scopeMode: generationMode }, references, environmentContext: platform });
   };
   const planTestTypes = designPlan?.testTypes || [];
   const planTypeText = planTestTypes.join(" ").toLocaleLowerCase("vi");
   const requiredReferenceGroups = [
-    { active: /(^|\W)ui(\W|$)|user interface|giao diện/.test(planTypeText), type: "UI", accepted: ["Figma/Wireframe", "UI Image"], label: "Figma/wireframe hoặc ảnh giao diện" },
-    { active: /(^|\W)api(\W|$)|web service|rest|graphql/.test(planTypeText), type: "API", accepted: ["OpenAPI/Postman"], label: "OpenAPI hoặc Postman" },
-    { active: /database|(^|\W)db(\W|$)|data integrity|cơ sở dữ liệu/.test(planTypeText), type: "Database", accepted: ["Database Schema"], label: "Database schema" },
-    { active: /integration|interface|tích hợp/.test(planTypeText), type: "Integration", accepted: ["Architecture", "BPMN/Flowchart", "OpenAPI/Postman"], label: "đặc tả interface hoặc architecture" },
-    { active: generationConfig.includeSecurity, type: "Security", accepted: ["Regulation/Standard", "Architecture"], label: "tiêu chuẩn bảo mật hoặc architecture" },
-    { active: generationConfig.includeAccessibility, type: "Accessibility", accepted: ["Regulation/Standard", "Figma/Wireframe"], label: "tiêu chuẩn accessibility hoặc thiết kế UI" },
+    { active: /(^|\W)ui(\W|$)|user interface|giao diện/.test(planTypeText), type: "UI", action: "Thêm tài liệu giao diện", accepted: ["Figma/Wireframe", "UI Image"], label: "Figma, wireframe hoặc ảnh giao diện" },
+    { active: /(^|\W)api(\W|$)|web service|rest|graphql/.test(planTypeText), type: "API", action: "Thêm đặc tả API", accepted: ["OpenAPI/Postman"], label: "OpenAPI hoặc Postman" },
+    { active: /database|(^|\W)db(\W|$)|data integrity|cơ sở dữ liệu/.test(planTypeText), type: "Database", action: "Thêm sơ đồ cơ sở dữ liệu", accepted: ["Database Schema"], label: "Sơ đồ cấu trúc cơ sở dữ liệu" },
+    { active: /integration|interface|tích hợp/.test(planTypeText), type: "Integration", action: "Thêm tài liệu tích hợp", accepted: ["Architecture", "BPMN/Flowchart", "OpenAPI/Postman"], label: "Sơ đồ kiến trúc, luồng trao đổi hoặc đặc tả API tích hợp" },
+    { active: generationConfig.includeSecurity, type: "Security", action: "Thêm tài liệu bảo mật", accepted: ["Regulation/Standard", "Architecture"], label: "Tiêu chuẩn bảo mật hoặc sơ đồ kiến trúc" },
+    { active: generationConfig.includeAccessibility, type: "Accessibility", action: "Thêm tài liệu hỗ trợ tiếp cận", accepted: ["Regulation/Standard", "Figma/Wireframe"], label: "Tiêu chuẩn tiếp cận hoặc bản thiết kế giao diện" },
   ].filter((item) => item.active);
   const referenceTypes = new Set(references.map((item) => item.type));
   const missingReferenceGroups = requiredReferenceGroups.filter((group) => !group.accepted.some((type) => referenceTypes.has(type)));
   const withTechnicalContext = generationConfig.generationMode === "technicalContext";
-  const technicalContextProvided = Object.values(environmentContext).some((value) => String(value || "").trim());
-  const readinessBlocked = false;
-  const readinessHasAssumptions = missingReferenceGroups.length > 0 || (withTechnicalContext && !technicalContextProvided);
-  const readiness = readinessBlocked
-    ? { title: "Thiếu dữ liệu quan trọng", tone: "border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-900 dark:bg-rose-950/20 dark:text-rose-100" }
-    : readinessHasAssumptions
-      ? { title: "Có thể sinh nhưng còn giả định", tone: "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-100" }
-      : { title: "Đủ dữ liệu", tone: "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/20 dark:text-emerald-100" };
+  const technicalContextProvided = withTechnicalContext && Object.keys(manualPlatform).length > 0;
+  const missingTechnicalContext = withTechnicalContext && firstEditablePlatform && !technicalContextProvided;
+  const readinessHasAssumptions = missingReferenceGroups.length > 0 || missingTechnicalContext;
+  const readiness = readinessHasAssumptions
+    ? { title: "Có thể sinh nhưng còn giả định", tone: "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-100" }
+    : { title: "Sẵn sàng sinh theo phạm vi đã chọn", tone: "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/20 dark:text-emerald-100" };
+  const updatePlatform = (field, value) => {
+    setEnvironmentContext((current) => ({ ...current, [field]: value }));
+    setGenerationConfig((current) => ({ ...current, generationMode: "technicalContext" }));
+  };
+  const openInput = (section, field) => {
+    requestAnimationFrame(() => {
+      const target = field.current && !field.current.disabled ? field.current : section.current?.querySelector("h4");
+      target?.scrollIntoView({ block: "center" });
+      target?.focus({ preventScroll: true });
+    });
+  };
+  const openPlatformInput = () => {
+    setGenerationConfig((current) => ({ ...current, generationMode: "technicalContext" }));
+    openInput(platformSectionRef, platformStartRef);
+  };
+  const openReferenceInput = (group) => {
+    setReferenceGuide(group);
+    setReference((current) => ({ ...current, type: group.accepted.includes(current.type) ? current.type : "" }));
+    const entry = { upload: referenceFileButtonRef, link: referenceLinkRef, library: referenceLibraryRef };
+    openInput(referenceSectionRef, entry[referenceMode]);
+  };
+  const referenceBusy = uploadTechnicalReference.isPending || createTechnicalReferenceLink.isPending;
+  const hasReferenceInput = referenceMode === "upload" ? Boolean(referenceFile) : Boolean(reference.url.trim());
+  const referenceLink = referenceMode === "link" ? parseTechnicalReferenceLink(reference.url.trim()) : null;
+  const invalidReferenceLink = referenceMode === "link" && hasReferenceInput && !referenceLink;
+  const suggestedReferenceType = suggestTechnicalReferenceType(referenceMode === "upload" ? referenceFile : null, referenceLink);
+  const referenceType = reference.type || suggestedReferenceType || (referenceGuide?.accepted.length === 1 ? referenceGuide.accepted[0] : "");
+  const addCurrentReference = () => {
+    const form = { ...reference, type: referenceType, url: reference.url.trim() };
+    if (referenceMode === "upload") uploadTechnicalReference.mutate({ file: referenceFile, form });
+    else createTechnicalReferenceLink.mutate(form);
+  };
+  const availableReferences = (technicalReferencesQuery.data || []).filter((item) => !referenceGuide || referenceGuide.accepted.includes(item.type));
+  const librarySelection = availableReferences.find((item) => String(item._id) === selectedLibraryReferenceId);
   const inheritedPlanStats = [
     { label: "Test level", value: (designPlan?.testLevels || []).length },
     { label: "Test type", value: planTestTypes.length },
@@ -2215,22 +2412,67 @@ function TestCaseStep({
     { id: "coverage", label: `Coverage (${(designPlan?.coverageTargets || []).length})` },
     { id: "risks", label: `Rủi ro (${planRisks.length})` },
   ];
-  const recentCases = [...currentCases].sort((left, right) => new Date(right.updatedAt || right.createdAt || 0) - new Date(left.updatedAt || left.createdAt || 0)).slice(0, 5);
-  const exportGroups = [...currentCases.reduce((groupsMap, item) => {
-    const group = String(item.module || item.feature || item.primaryTestBasis?.title || item.e2e?.useCase?.scope || item.e2e?.useCase?.name || item.e2e?.requirements?.[0]?.scope?.name || item.e2e?.requirements?.[0]?.title || item.userStory?.labels?.[0] || item.userStory?.title || "Chưa phân nhóm").trim();
-    groupsMap.set(group, (groupsMap.get(group) || 0) + 1);
-    return groupsMap;
-  }, new Map()).entries()].sort(([left], [right]) => left.localeCompare(right, "vi"));
+  const sortedCases = [...currentCases].sort((left, right) => new Date(right.updatedAt || right.createdAt || 0) - new Date(left.updatedAt || left.createdAt || 0));
+  const savedById = new Map(currentCases.map((item) => [item._id, item]));
+  const latestCases = generateCases.data?.profileId === currentProfile._id
+    ? generateCases.data.generated.map((item) => savedById.get(item._id) || item)
+    : [];
+  const comparisonCases = [...new Map([...currentCases, ...latestCases].map((item) => [item._id, item])).values()];
+  const sourcesById = new Map([...(requirements?.data || []), ...currentStories, ...(useCases.data || [])].map((item) => [String(item._id), item]));
+  const permissions = user?.role?.permissions || [];
+  const canSubmitReview = permissions.includes("*") || permissions.includes("testcase:create");
+  const submitMany = async (ids, body) => {
+    const results = [];
+    for (let start = 0; start < ids.length; start += 8) {
+      results.push(...await Promise.allSettled(ids.slice(start, start + 8).map((id) => submitCase.mutateAsync({ id, body, silent: true }))));
+    }
+    await Promise.all(["e2e-cases", "test-case-workbook", "approval-inbox"].map((key) => queryClient.invalidateQueries({ queryKey: [key] })));
+    return results;
+  };
+  const renderCaseDetails = (item) => (
+      <ExpandedTestCaseReview key={item._id} testCase={item} profileId={currentProfile._id} comparisonCases={comparisonCases} sources={sourcesById} canApprove={false} pendingReview={null}
+        canSubmitReview={canSubmitReview} currentUserId={user?._id}
+        reviewers={reviewers} busy={editCase.isPending || submitCase.isPending}
+        onEdit={(id, body) => editCase.mutateAsync({ id, body })}
+        onSubmitReview={(id, body) => submitCase.mutateAsync({ id, body })} />
+  );
   const caseLibraryUrl = `/documents?${new URLSearchParams({ project: String(projectId || ""), profile: String(currentProfile._id || ""), type: "Test Case" }).toString()}`;
+  const caseTabs = [
+    { id: "generate", label: "Tạo Test Case", Icon: Sparkles },
+    { id: "saved", label: "Test Case đã lưu", count: sortedCases.length, Icon: FileCheck2 },
+  ];
   return (
-    <Card className="p-5">
-      <SectionTitle
+    <Card className="document-stage p-5">
+      <div className="document-stage-title document-tone-blue"><SectionTitle
         title="Thiết kế Test Case"
         description="Chọn một nguồn chính, một nhóm chức năng của Project hoặc toàn bộ phần chưa có coverage. Hệ thống tự bổ sung các Requirement, User Story và Use Case đã liên kết."
-      />
-      <div ref={sourceSelectionRef} className="mt-5 scroll-mt-24 rounded-xl bg-slate-50 p-4 dark:bg-slate-900">
+      /></div>
+      <nav aria-label="Thiết kế Test Case" className="mt-5 grid grid-cols-1 gap-2 rounded-2xl border border-violet-200 bg-violet-50/70 p-2 dark:border-violet-900 dark:bg-violet-950/30 sm:grid-cols-2">
+        {caseTabs.map(({ id, label, count, Icon }) => (
+          <Button key={id} type="button" aria-pressed={caseTab === id} variant={caseTab === id ? "default" : "outline"}
+            className="group h-auto min-h-14 min-w-0 justify-start gap-3 px-3 py-2.5 text-left text-base leading-5 hover:translate-y-0 hover:shadow-sm xl:px-4"
+            onClick={() => setCaseTab(id)}>
+            <Icon aria-hidden="true" className="h-5 w-5 shrink-0" />
+            <span className="min-w-0">{label}</span>
+            {count != null && <span className="ml-auto shrink-0 rounded-full bg-violet-100 px-2 py-1 text-xs leading-none text-violet-800 group-aria-pressed:bg-white/20 group-aria-pressed:text-white dark:bg-violet-950 dark:text-violet-200">{count}</span>}
+          </Button>
+        ))}
+      </nav>
+      {caseTab === "generate" && <>
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-200 bg-violet-50 p-4 dark:border-violet-900 dark:bg-violet-950/30">
+        <div>
+          <p className="font-semibold text-violet-950 dark:text-violet-100">Tạo bản nháp, gửi duyệt, rồi phân Suite</p>
+          <p className="mt-1 text-sm text-violet-900 dark:text-violet-200">Mở Test Case đã lưu để kiểm tra và gửi duyệt. Sau khi được duyệt, Test Case sẽ hiện trong Tổ chức Test Suite.</p>
+        </div>
+        <Button type="button" variant="outline" onClick={() => setCaseTab("saved")}>Xem Test Case đã lưu</Button>
+      </div>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <ManualGroupedTestCase project={projectId} profile={currentProfile._id} plan={designPlan._id} suites={destinationSuites}
+          sources={basisEntries.map(({ kind, item }) => ({ item, type: { requirement: "Requirement", usecase: "UseCase", story: "UserStory" }[kind] }))} />
+      </div>
+      <div ref={sourceSelectionRef} className="document-form mt-5 scroll-mt-24 rounded-2xl border border-sky-200 bg-sky-50/75 p-4 dark:border-sky-900 dark:bg-sky-950/25">
         <div className="grid gap-2 sm:grid-cols-3">
-          {[["uncovered", "Toàn bộ nguồn chưa bao phủ", "Một lần sinh cho tất cả Test Basis chưa có Test Case"], ["feature", "Một nhóm chức năng", "Sinh hàng loạt theo module/feature thực tế"], ["single", "Một nguồn cụ thể", "Thiết kế hoặc bổ sung riêng một nguồn chính"]].map(([value, title, description]) => <button key={value} type="button" onClick={() => setGenerationMode(value)} className={`rounded-xl border p-3 text-left transition ${generationMode === value ? "border-violet-500 bg-violet-50 ring-1 ring-violet-200 dark:bg-violet-950/30" : "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950"}`}><span className="flex items-center justify-between gap-2 text-sm font-semibold">{title}{value === "uncovered" && <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">Khuyến nghị</span>}</span><span className="mt-1 block text-xs text-slate-500">{description}</span></button>)}
+          {[["uncovered", "Toàn bộ nguồn chưa bao phủ", "Một lần sinh cho tất cả Test Basis chưa có Test Case"], ["feature", "Một nhóm chức năng", "Sinh hàng loạt theo module/feature thực tế"], ["single", "Một nguồn cụ thể", "Thiết kế hoặc bổ sung riêng một nguồn chính"]].map(([value, title, description]) => <button key={value} type="button" onClick={() => setGenerationMode(value)} className={`rounded-xl border p-3 text-left transition ${generationMode === value ? "border-violet-500 bg-violet-100 ring-1 ring-violet-300 dark:bg-violet-950/55" : "border-sky-200 bg-sky-50/70 hover:border-violet-300 dark:border-slate-700 dark:bg-slate-900"}`}><span className="flex items-center justify-between gap-2 text-sm font-semibold">{title}{value === "uncovered" && <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">Khuyến nghị</span>}</span><span className="mt-1 block text-xs text-slate-500">{description}</span></button>)}
         </div>
         {generationMode === "single" && <div className={`mt-4 rounded-xl border p-3 ${!selectedBasis ? "border-amber-300 bg-amber-50/70 dark:border-amber-900 dark:bg-amber-950/20" : "border-transparent"}`}><Field label="Nguồn chính trong Test Plan *">
           <Select value={selectedBasis} onChange={(event) => { const [kind, id = ""] = event.target.value.split(":"); setCaseTarget({ requirementId: kind === "requirement" ? id : "", storyId: kind === "story" ? id : "", useCaseId: kind === "usecase" ? id : "", suiteId: "" }); }}>
@@ -2238,8 +2480,8 @@ function TestCaseStep({
             {basisEntries.map((entry) => <option key={`${entry.kind}-${entry.id}`} value={`${entry.kind}:${entry.id}`}>{entry.label}</option>)}
           </Select>
         </Field>{!selectedBasis && <p className="mt-2 text-xs font-medium text-amber-700 dark:text-amber-300">Chọn một Requirement, User Story hoặc Use Case đã được xác nhận để làm phạm vi chính.</p>}</div>}
-        {generationMode === "feature" && <div className="mt-4"><Field label="Nhóm chức năng được suy ra từ tài liệu Project"><Select value={selectedGroup} onChange={(event) => setSelectedGroup(event.target.value)}><option value="">Chọn nhóm chức năng</option>{groups.map((group) => <option key={group} value={group}>{group} · {basisEntries.filter((entry) => entry.group === group).length} test basis</option>)}</Select></Field></div>}
-        {generationMode === "uncovered" && <div className="mt-4 rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900 dark:border-sky-900 dark:bg-sky-950/20 dark:text-sky-100"><p><strong>{generationTargets.length}</strong>/{basisEntries.length} Test Basis trong Test Plan chưa có Test Case truy vết.</p><p className="mt-1 text-xs leading-5">Chỉ cần bấm một lần. Hệ thống lần lượt xử lý toàn bộ nguồn, vẫn giữ nguồn chính và traceability riêng cho từng bộ Test Case; một nguồn lỗi không làm dừng các nguồn còn lại.</p></div>}
+        {generationMode === "feature" && <div className="mt-4"><Field label="Nhóm chức năng của tài liệu nguồn"><Select value={selectedGroup} onChange={(event) => setSelectedGroup(event.target.value)}><option value="">Chọn nhóm chức năng</option>{groups.map((group) => <option key={group} value={group}>{group} · {basisEntries.filter((entry) => entry.group === group).length} test basis</option>)}</Select></Field></div>}
+        {generationMode === "uncovered" && <div className="mt-4 rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900 dark:border-sky-900 dark:bg-sky-950/20 dark:text-sky-100"><p><strong>{generationTargets.length} nguồn chính</strong> cần sinh thêm từ {basisEntries.length} tài liệu trong Test Plan.</p><p className="mt-1 text-xs leading-5">Studio gộp các tài liệu liên quan vào cùng lượt sinh và giữ liên kết về từng tài liệu.</p></div>}
         <p className="mt-2 text-xs text-slate-500">Mỗi lần xử lý vẫn có một nguồn chính. Requirement, User Story và Use Case liên quan được tự động đưa vào làm ngữ cảnh bổ sung và lưu traceability nhiều-nhiều.</p>
         <details className="group mt-4 rounded-xl border border-emerald-200 bg-emerald-50/70 text-sm dark:border-emerald-900 dark:bg-emerald-950/20">
           <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 p-4">
@@ -2257,150 +2499,197 @@ function TestCaseStep({
             </div>
           </div>
         </details>
-        <details className="mt-4 rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-900/60">
-          <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Cấu hình sinh, môi trường và tài liệu tham chiếu</summary>
-          <div className="space-y-4 border-t border-slate-200 p-4 dark:border-slate-700">
-            <section className="rounded-xl border border-violet-200 bg-violet-50/70 p-4 dark:border-violet-900 dark:bg-violet-950/20">
-              <p className="text-sm font-semibold text-violet-950 dark:text-violet-100">1. Chọn loại Test Case cần tạo</p>
-              <p className="mt-1 text-xs text-violet-700 dark:text-violet-300">Hai lựa chọn tạo cùng cấu trúc Test Case manual; điểm khác nhau là mức bằng chứng thực tế được gắn vào tài liệu.</p>
-              <div className="mt-3 grid gap-3 md:grid-cols-2">
-                <button type="button" onClick={() => setGenerationConfig((current) => ({ ...current, generationMode: "logic" }))} className={`rounded-xl border p-4 text-left transition ${!withTechnicalContext ? "border-violet-600 bg-white shadow-sm ring-2 ring-violet-200 dark:bg-violet-950/40" : "border-violet-200 bg-white/60 hover:border-violet-400 dark:border-violet-900 dark:bg-slate-950/30"}`}><div className="flex items-start gap-3"><span className={`rounded-lg p-2 ${!withTechnicalContext ? "bg-violet-100 text-violet-700" : "bg-slate-100 text-slate-500"}`}><FileCheck2 className="h-5 w-5" /></span><div><p className="font-semibold">Chỉ dùng Test Basis và Test Plan</p><p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">Tạo Test Case nghiệp vụ để rà soát. Yêu cầu môi trường được kế thừa từ Test Plan; chưa cấu hình môi trường thực thi.</p><p className="mt-2 text-xs font-medium text-violet-700 dark:text-violet-300">Phù hợp cho thiết kế chức năng và nghiệp vụ.</p></div></div></button>
-                <button type="button" onClick={() => setGenerationConfig((current) => ({ ...current, generationMode: "technicalContext" }))} className={`rounded-xl border p-4 text-left transition ${withTechnicalContext ? "border-emerald-600 bg-white shadow-sm ring-2 ring-emerald-200 dark:bg-emerald-950/40" : "border-emerald-200 bg-white/60 hover:border-emerald-400 dark:border-emerald-900 dark:bg-slate-950/30"}`}><div className="flex items-start gap-3"><span className={`rounded-lg p-2 ${withTechnicalContext ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}><Settings2 className="h-5 w-5" /></span><div><p className="font-semibold">Bổ sung bối cảnh kỹ thuật</p><p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">Khai báo loại ứng dụng, trình duyệt, hệ điều hành, thiết bị và ràng buộc để AI thiết kế sát nền tảng hơn. Không gắn Environment Profile.</p><p className="mt-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">Environment Profile chỉ được chọn ở bước thực thi.</p></div></div></button>
+        <section aria-label="Chuẩn bị sinh Test Case" className="mt-4 space-y-3">
+          <div className="rounded-xl border border-violet-200 bg-violet-50 p-4 dark:border-violet-900 dark:bg-violet-950/35">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div><h3 className="font-semibold text-violet-950 dark:text-violet-100">Sinh theo Test Plan</h3>
+                <p className="mt-1 text-sm text-violet-900 dark:text-violet-200">Studio sẽ dùng <strong>{generationTargets.length} nguồn chính</strong> trong <strong>{designPlan.name || "Test Plan đã duyệt"}</strong> và các tài liệu liên quan.</p>
               </div>
-            </section>
-            <section className="rounded-xl border border-sky-200 bg-sky-50/70 p-4 dark:border-sky-900 dark:bg-sky-950/20">
-              <p className="text-sm font-semibold text-sky-950 dark:text-sky-100">2. Cách AI thiết kế Test Case</p>
-              <div className="mt-3 grid gap-3 md:grid-cols-2"><Field label="Positive / Negative"><Select value={generationConfig.polarity} onChange={(event) => setGenerationConfig((current) => ({ ...current, polarity: event.target.value }))}><option value="both">Cả positive và negative</option><option value="positive">Chỉ positive</option><option value="negative">Chỉ negative</option></Select></Field><Field label="Mức chi tiết"><Select value={generationConfig.detailLevel} onChange={(event) => setGenerationConfig((current) => ({ ...current, detailLevel: event.target.value }))}><option>Scenario</option><option>Standard</option><option>Detailed</option></Select></Field></div>
-              <div className="mt-4"><div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm font-medium">Kỹ thuật kiểm thử</p><span className="text-xs text-sky-700 dark:text-sky-300">Đã chọn {generationConfig.techniques.length}/6 · có thể chọn nhiều</span></div><div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{["Equivalence Partitioning", "Boundary Value Analysis", "Decision Table", "State Transition", "Use Case testing", "Error Guessing"].map((item) => { const selected = generationConfig.techniques.includes(item); return <button key={item} type="button" aria-pressed={selected} onClick={() => setGenerationConfig((current) => ({ ...current, techniques: selected ? current.techniques.filter((value) => value !== item) : [...current.techniques, item] }))} className={`flex min-h-11 items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm transition ${selected ? "border-sky-600 bg-sky-600 font-semibold text-white shadow-sm" : "border-sky-200 bg-white/70 text-slate-700 hover:border-sky-400 dark:border-sky-900 dark:bg-slate-950/30 dark:text-slate-200"}`}><span className={`grid h-5 w-5 shrink-0 place-items-center rounded border text-xs ${selected ? "border-white/60 bg-white/20" : "border-slate-300"}`}>{selected ? "✓" : ""}</span>{item}</button>; })}</div></div>
-            </section>
-            <div className="space-y-4">
-              <section className="rounded-xl border border-rose-200 bg-rose-50/70 p-4 dark:border-rose-900 dark:bg-rose-950/20"><p className="text-sm font-semibold text-rose-950 dark:text-rose-100">3. Phạm vi chuyên biệt</p><div className="mt-3 grid gap-3 sm:grid-cols-2"><label className={`flex min-h-20 cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm transition ${generationConfig.includeSecurity ? "border-rose-500 bg-white shadow-sm dark:bg-rose-950/30" : "border-rose-200 bg-white/60 dark:border-rose-900 dark:bg-slate-950/20"}`}><input className="mt-0.5" type="checkbox" checked={generationConfig.includeSecurity} onChange={(event) => setGenerationConfig((current) => ({ ...current, includeSecurity: event.target.checked }))} /><span><strong>Security</strong><span className="mt-1 block text-xs leading-5 text-slate-500">Bổ sung kiểm thử bảo mật khi Test Plan có phạm vi và tài liệu cung cấp bằng chứng phù hợp.</span></span></label><label className={`flex min-h-20 cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm transition ${generationConfig.includeAccessibility ? "border-rose-500 bg-white shadow-sm dark:bg-rose-950/30" : "border-rose-200 bg-white/60 dark:border-rose-900 dark:bg-slate-950/20"}`}><input className="mt-0.5" type="checkbox" checked={generationConfig.includeAccessibility} onChange={(event) => setGenerationConfig((current) => ({ ...current, includeAccessibility: event.target.checked }))} /><span><strong>Accessibility</strong><span className="mt-1 block text-xs leading-5 text-slate-500">Bổ sung kiểm thử khả năng tiếp cận khi Test Plan có phạm vi và tiêu chuẩn liên quan.</span></span></label></div></section>
-              <section className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 dark:border-emerald-900 dark:bg-emerald-950/20">
-                <p className="text-sm font-semibold text-emerald-950 dark:text-emerald-100">4. Yêu cầu và bối cảnh kỹ thuật</p>
-                <p className="mt-1 text-xs leading-5 text-emerald-700 dark:text-emerald-300">Không chọn Environment Profile tại bước thiết kế. Test Plan đã cung cấp yêu cầu chung; các trường dưới đây chỉ bổ sung đặc điểm cần dùng để thiết kế Test Case.</p>
-                {withTechnicalContext ? (
-                  <div className="mt-4 space-y-4">
-                    <div className="rounded-xl border border-emerald-200 bg-white/80 p-3 dark:border-emerald-900 dark:bg-slate-950/30">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">Nền tảng cần kiểm thử</p>
-                          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Chọn một loại nếu đã xác định; có thể bỏ chọn để AI chỉ dựa trên Test Basis và Test Plan.</p>
-                        </div>
-                        {environmentContext.applicationType && <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">Đã chọn 1 nền tảng</span>}
-                      </div>
-                      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
-                        {["Web", "Mobile Web", "Mobile App", "API / Service", "Desktop", "Hybrid", "Khác"].map((applicationType) => {
-                          const isSelected = environmentContext.applicationType === applicationType;
-                          return (
-                            <button
-                              key={applicationType}
-                              type="button"
-                              aria-pressed={isSelected}
-                              onClick={() => setEnvironmentContext((current) => ({ ...current, applicationType: isSelected ? "" : applicationType }))}
-                              className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium transition ${isSelected ? "border-emerald-600 bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-200 dark:ring-emerald-900" : "border-slate-200 bg-white text-slate-700 hover:border-emerald-400 hover:bg-emerald-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-emerald-700"}`}
-                            >
-                              <span className="flex items-center justify-center gap-1.5">{isSelected && <CheckCircle2 className="h-4 w-4" />}{applicationType}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div>
-                      <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
-                        <div>
-                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">Ma trận tương thích</p>
-                          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Mỗi dòng là một giá trị. Chỉ khai báo những cấu hình có căn cứ.</p>
-                        </div>
-                        <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">3 nhóm độc lập</span>
-                      </div>
-                      <div className="grid gap-3 md:grid-cols-3">
-                        <div className="rounded-xl border border-slate-200 bg-white/80 p-3 dark:border-slate-700 dark:bg-slate-950/30">
-                          <Field label="Trình duyệt">
-                            <Textarea className="min-h-28 resize-y" rows={4} value={environmentContext.browsers} onChange={(event) => setEnvironmentContext((current) => ({ ...current, browsers: event.target.value }))} placeholder="Chrome 130&#10;Firefox 132&#10;Safari 18" />
-                          </Field>
-                        </div>
-                        <div className="rounded-xl border border-slate-200 bg-white/80 p-3 dark:border-slate-700 dark:bg-slate-950/30">
-                          <Field label="Hệ điều hành">
-                            <Textarea className="min-h-28 resize-y" rows={4} value={environmentContext.operatingSystems} onChange={(event) => setEnvironmentContext((current) => ({ ...current, operatingSystems: event.target.value }))} placeholder="Windows 11&#10;Android 15&#10;iOS 18" />
-                          </Field>
-                        </div>
-                        <div className="rounded-xl border border-slate-200 bg-white/80 p-3 dark:border-slate-700 dark:bg-slate-950/30">
-                          <Field label="Thiết bị / viewport">
-                            <Textarea className="min-h-28 resize-y" rows={4} value={environmentContext.devices} onChange={(event) => setEnvironmentContext((current) => ({ ...current, devices: event.target.value }))} placeholder="Desktop 1440×900&#10;iPhone 15&#10;Pixel 8" />
-                          </Field>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="rounded-xl border border-emerald-200 bg-white/80 p-3 dark:border-emerald-900 dark:bg-slate-950/30">
-                      <Field label="Ràng buộc kỹ thuật cần xét">
-                        <Textarea className="min-h-24 resize-y" rows={3} value={environmentContext.technicalConstraints} onChange={(event) => setEnvironmentContext((current) => ({ ...current, technicalConstraints: event.target.value }))} placeholder="Ví dụ: giới hạn mạng, dependency, dữ liệu, cấu hình hoặc điều kiện tích hợp có bằng chứng" />
-                      </Field>
-                      <p className="mt-2 text-xs leading-5 text-slate-500 dark:text-slate-400">Không nhập giả định. Chi tiết chưa có bằng chứng sẽ được AI đánh dấu “Cần xác nhận”.</p>
-                    </div>
-                  </div>
-                ) : <div className="mt-3 rounded-lg border border-emerald-200 bg-white/70 p-3 text-xs leading-5 text-slate-600 dark:border-emerald-900 dark:bg-slate-950/30 dark:text-slate-300">Đang dùng yêu cầu môi trường từ Test Plan. Chọn “Bổ sung bối cảnh kỹ thuật” nếu cần khai báo chi tiết nền tảng tại lần sinh này.</div>}
-              </section>
             </div>
-            <section className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 dark:border-amber-900 dark:bg-amber-950/20">
-              <p className="text-sm font-semibold text-amber-950 dark:text-amber-100">5. Tài liệu kỹ thuật dùng cho lần sinh này</p>
-              <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">Tải tệp là lựa chọn mặc định. Liên kết và tài liệu trong thư viện chỉ được dùng khi hệ thống truy cập được; tất cả đều là bằng chứng bổ sung, không thay thế Test Basis.</p>
-
-              <div className="mt-3 grid gap-2 sm:grid-cols-3">
-                {[
-                  ["upload", "Tải tệp lên", "Đọc trực tiếp nội dung", UploadCloud],
-                  ["link", "Dán liên kết", "Figma, Swagger, wiki…", Link2],
-                  ["library", "Chọn từ thư viện", "Dùng lại đúng phiên bản", Library],
-                ].map(([mode, label, description, Icon]) => (
-                  <button key={mode} type="button" onClick={() => setReferenceMode(mode)} className={`rounded-xl border p-3 text-left transition ${referenceMode === mode ? "border-amber-500 bg-white shadow-sm ring-2 ring-amber-200 dark:bg-amber-950/40" : "border-amber-200 bg-white/60 hover:border-amber-400 dark:border-amber-900 dark:bg-slate-950/20"}`}>
-                    <span className="flex items-center gap-2 text-sm font-semibold"><Icon className="h-4 w-4 text-amber-700" />{label}</span>
-                    <span className="mt-1 block text-xs text-slate-500 dark:text-slate-400">{description}</span>
-                  </button>
-                ))}
+          </div>
+          <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/80 p-4 dark:border-indigo-900 dark:bg-indigo-950/25">
+            <h3 className="font-semibold text-slate-900 dark:text-slate-100">Bổ sung thông tin kiểm thử</h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300">Chỉ điền nếu bạn có thông tin đã xác nhận cho lần sinh này.</p>
+            <section ref={platformSectionRef} aria-labelledby="test-case-platform-heading" className="rounded-xl border border-emerald-200 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/20">
+              <div className="rounded-t-xl border-b border-slate-200 bg-emerald-50 px-4 py-3 dark:border-slate-700 dark:bg-emerald-950/35">
+                <h4 id="test-case-platform-heading" tabIndex={-1} className="font-semibold text-emerald-950 dark:text-emerald-100">Kiểm thử trên đâu?</h4>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">Studio dùng các mục đã có trong Test Plan. Chỉ điền thêm ở những mục còn trống nếu bạn biết.</p>
               </div>
-
-              {referenceMode !== "library" && <div className="mt-4 rounded-xl border border-amber-200 bg-white/75 p-3 dark:border-amber-900 dark:bg-slate-950/30">
-                <div className="grid gap-3 md:grid-cols-3">
-                  <Field label="Loại tài liệu *"><Select value={reference.type} onChange={(event) => setReference((current) => ({ ...current, type: event.target.value }))}><option value="">Chọn loại tài liệu</option>{["Figma/Wireframe", "UI Image", "BPMN/Flowchart", "OpenAPI/Postman", "Database Schema", "Architecture", "User Manual", "Regulation/Standard", "Repository Snapshot"].map((item) => <option key={item}>{item}</option>)}</Select></Field>
-                  <Field label="Tên tài liệu"><Input value={reference.title} onChange={(event) => setReference((current) => ({ ...current, title: event.target.value }))} placeholder="Ví dụ: OpenAPI Checkout" /></Field>
-                  <Field label="Phiên bản"><Input value={reference.version} onChange={(event) => setReference((current) => ({ ...current, version: event.target.value }))} placeholder="Ví dụ: v2.1" /></Field>
-                </div>
-                {referenceMode === "upload" ? <div className="mt-3 rounded-xl border border-dashed border-amber-300 bg-amber-50/50 p-4 text-center dark:border-amber-800 dark:bg-amber-950/20">
-                  <input ref={technicalReferenceInputRef} className="hidden" type="file" accept=".pdf,.doc,.docx,.xlsx,.json,.yaml,.yml,.txt,.md,.sql,.csv,.png,.jpg,.jpeg,.webp" onChange={(event) => { const file = event.target.files?.[0]; if (file) uploadTechnicalReference.mutate(file); event.target.value = ""; }} />
-                  <UploadCloud className="mx-auto h-6 w-6 text-amber-700" />
-                  <p className="mt-2 text-sm font-semibold">Chọn tài liệu từ máy</p>
-                  <p className="mt-1 text-xs text-slate-500">Tối đa 10 MB · tài liệu, đặc tả, schema hoặc ảnh giao diện.</p>
-                  <Button className="mt-3" size="sm" variant="outline" disabled={!reference.type || uploadTechnicalReference.isPending} onClick={() => technicalReferenceInputRef.current?.click()}>{uploadTechnicalReference.isPending ? "Đang tải và phân tích…" : "Chọn tệp"}</Button>
-                </div> : <div className="mt-3 flex flex-col gap-2 sm:flex-row"><Input value={reference.url} onChange={(event) => setReference((current) => ({ ...current, url: event.target.value }))} placeholder="https://figma.com/… hoặc https://api.example.com/openapi.json" /><Button size="sm" variant="outline" disabled={!reference.type || !reference.url.trim() || createTechnicalReferenceLink.isPending} onClick={() => createTechnicalReferenceLink.mutate()}>{createTechnicalReferenceLink.isPending ? "Đang kiểm tra…" : "Kiểm tra và thêm"}</Button></div>}
-              </div>}
-
-              {referenceMode === "library" && <div className="mt-4 rounded-xl border border-amber-200 bg-white/75 p-3 dark:border-amber-900 dark:bg-slate-950/30">
-                <Field label="Tài liệu kỹ thuật đã lưu trong Project">
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <Select value={selectedLibraryReferenceId} onChange={(event) => setSelectedLibraryReferenceId(event.target.value)} disabled={technicalReferencesQuery.isLoading}>
-                      <option value="">{technicalReferencesQuery.isLoading ? "Đang tải thư viện…" : "Chọn tài liệu và phiên bản"}</option>
-                      {(technicalReferencesQuery.data || []).map((item) => <option key={item._id} value={item._id}>{item.type} · {item.title}{item.version ? ` · ${item.version}` : ""}</option>)}
-                    </Select>
-                    <Button size="sm" variant="outline" disabled={!selectedLibraryReferenceId} onClick={() => { const item = (technicalReferencesQuery.data || []).find((entry) => String(entry._id) === selectedLibraryReferenceId); if (item) { attachReference(item); setSelectedLibraryReferenceId(""); } }}>Gắn vào lần sinh</Button>
+              <div className="space-y-3 p-4">
+                {inheritedPlatform.applicationType ? <InheritedPlatformValue label="Nền tảng cần kiểm thử" value={inheritedPlatform.applicationType} /> : <div role="group" aria-label="Nền tảng cần kiểm thử" className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+                  <p className="text-sm font-semibold">Nền tảng cần kiểm thử <span className="font-normal text-slate-500">· Tùy chọn</span></p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {["Web", "Mobile Web", "Mobile App", "API / Service", "Desktop", "Hybrid", "Khác"].map((platform, index) => (
+                      <Button type="button" size="sm" ref={index === 0 ? platformStartRef : undefined} key={platform}
+                        variant={environmentContext.applicationType === platform ? "default" : "outline"} aria-pressed={environmentContext.applicationType === platform}
+                        onClick={() => updatePlatform("applicationType", environmentContext.applicationType === platform ? "" : platform)}>{platform}</Button>
+                    ))}
                   </div>
-                </Field>
-                {!technicalReferencesQuery.isLoading && !(technicalReferencesQuery.data || []).length && <p className="mt-2 text-xs text-slate-500">Thư viện chưa có tài liệu kỹ thuật. Hãy tải tệp hoặc thêm liên kết trước.</p>}
-              </div>}
-
-              {references.length > 0 && <div className="mt-4"><p className="text-xs font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-300">Đang dùng cho lần sinh này · {references.length}</p><div className="mt-2 grid gap-2 sm:grid-cols-2">{references.map((item, index) => <div key={`${item._id || item.type}-${index}`} className="flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-white/70 px-3 py-2 text-xs dark:border-amber-900 dark:bg-slate-950/30"><span className="min-w-0"><strong>{item.type}</strong><span className="block truncate text-slate-500">{item.title || item.url}{item.version ? ` · ${item.version}` : ""} · {item.sourceMode === "File" ? "Tệp đã tải" : item.sourceMode === "URL" ? "Liên kết" : "Thư viện"}</span></span><button type="button" className="shrink-0 font-semibold text-rose-600" onClick={() => setReferences((current) => current.filter((_, itemIndex) => itemIndex !== index))}>Bỏ gắn</button></div>)}</div></div>}
+                </div>}
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {[["browsers", "Trình duyệt", "Ví dụ: Chrome"], ["operatingSystems", "Hệ điều hành", "Ví dụ: Windows 11"], ["devices", "Thiết bị hoặc kích thước màn hình", "Ví dụ: iPhone 15"], ["technicalConstraints", "Điều kiện kỹ thuật khác", "Ví dụ: Dùng tài khoản sandbox cho thanh toán"]].map(([key, label, example]) => (
+                    inheritedPlatform[key] ? <InheritedPlatformValue key={key} label={label} value={inheritedPlatform[key]} /> :
+                      <div key={key} className="rounded-lg border border-slate-200 p-3 dark:border-slate-700"><Field label={<>{label} <span className="font-normal text-slate-500">· Tùy chọn</span></>}>
+                        <Textarea ref={key === firstEditablePlatform ? platformStartRef : undefined} rows={2} className="min-h-16" value={environmentContext[key]} onChange={(event) => updatePlatform(key, event.target.value)} placeholder={example} />
+                      </Field></div>
+                  ))}
+                </div>
+                {(planEnvironment || planEnvironmentSpecs.length > 0) && <details className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+                  <summary className="cursor-pointer font-medium">Xem toàn bộ yêu cầu môi trường trong Test Plan</summary>
+                  {planEnvironment && <p className="mt-2 whitespace-pre-wrap break-words">{planEnvironment}</p>}
+                  {planEnvironmentSpecs.length > 0 && <ul className="mt-2 list-disc space-y-1 break-words pl-5">
+                    {planEnvironmentSpecs.map((item, index) => <li key={item._id || index}>{item.category && <strong>{item.category} · </strong>}{item.specification}</li>)}
+                  </ul>}
+                </details>}
+                {withTechnicalContext && firstEditablePlatform && <Button type="button" size="sm" variant="outline" onClick={() => setGenerationConfig((current) => ({ ...current, generationMode: "logic" }))}>Dùng yêu cầu từ Test Plan</Button>}
+              </div>
+            </section>
+            <section ref={referenceSectionRef} aria-labelledby="test-case-reference-heading" className="rounded-lg border border-amber-200 bg-amber-50/55 dark:border-amber-900 dark:bg-amber-950/25">
+              <h4 id="test-case-reference-heading" tabIndex={-1} className="px-3 py-3 text-sm font-semibold text-amber-950 dark:text-amber-100">Có tài liệu nào để đối chiếu? <span className="ml-1 text-xs font-normal">{references.length ? `${references.length} tài liệu đã gắn` : "Tùy chọn"}</span></h4>
+              <div className="space-y-3 border-t border-amber-200 p-3 dark:border-amber-900 sm:p-4">
+                {referenceGuide ? <div id="test-case-reference-guide" className="rounded-lg border border-violet-200 bg-violet-50 p-3 text-sm text-violet-950 dark:border-violet-900 dark:bg-violet-950/40 dark:text-violet-100">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div><p className="font-semibold">{referenceGuide.action}</p>
+                      <p className="mt-1 text-xs leading-5">{referenceGuide.type === "UI" ? "Có ảnh chụp màn hình hoặc tệp wireframe? Chọn Tệp trên máy. Có link Figma? Chọn Liên kết." : `Bạn có thể gắn: ${referenceGuide.label}.`}</p>
+                    </div>
+                    <Button type="button" size="sm" variant="ghost" disabled={referenceBusy} onClick={() => setReferenceGuide(null)}>Xem mọi loại tài liệu</Button>
+                  </div>
+                </div> : <p className="text-sm text-slate-600 dark:text-slate-300">Thêm ảnh, đặc tả hoặc sơ đồ nếu bạn có sẵn. Nếu chưa có, bạn vẫn có thể sinh Test Case theo Test Plan.</p>}
+                <div role="group" aria-label="Bạn có tài liệu ở đâu?" className="grid gap-2 sm:grid-cols-3">
+                  {[
+                    ["upload", "Tệp trên máy", "Ví dụ: ảnh màn hình thanh toán (PNG/JPG), đặc tả OpenAPI (JSON/YAML) hoặc sơ đồ cơ sở dữ liệu (SQL/PDF).", UploadCloud],
+                    ["link", "Liên kết", "Lưu địa chỉ để người rà soát mở tài liệu, ví dụ một màn hình Figma hoặc trang Swagger. Tải tệp lên nếu cần Studio đọc nội dung.", Link2],
+                    ["library", "Thư viện dự án", "Dùng lại tệp hoặc liên kết kỹ thuật đã thêm trong đợt tài liệu này. Chọn một mục, rồi bấm Gắn tài liệu để dùng cho lần sinh hiện tại.", Library],
+                  ].map(([mode, label, example, Icon]) => (
+                    <button type="button" key={mode} aria-pressed={referenceMode === mode} disabled={referenceBusy} onClick={() => setReferenceMode(mode)}
+                      className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-500 disabled:opacity-60 aria-pressed:border-violet-500 aria-pressed:bg-violet-50 dark:border-amber-900 dark:bg-slate-950 dark:aria-pressed:border-violet-400 dark:aria-pressed:bg-violet-950/40">
+                      <span className="flex items-center gap-2 text-sm font-semibold"><Icon aria-hidden="true" className="h-4 w-4 text-violet-700 dark:text-violet-300" />{label}</span>
+                      <span className="mt-1 block text-xs leading-5 text-slate-600 dark:text-slate-300">{example}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3 dark:border-amber-900 dark:bg-slate-950/40 sm:p-4">
+                  {referenceMode === "upload" && <>
+                    <input ref={technicalReferenceInputRef} hidden type="file" aria-label="Tệp tham chiếu" accept=".pdf,.doc,.docx,.xlsx,.json,.yaml,.yml,.txt,.md,.sql,.csv,.png,.jpg,.jpeg,.webp"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        if (!file) return;
+                        if (file.size > 10 * 1024 * 1024) { toast.error("Tệp vượt quá 10 MB. Hãy chọn tệp nhỏ hơn."); return; }
+                        setReferenceFile(file);
+                        setReference((current) => ({ ...current, type: "" }));
+                      }} />
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="break-words text-sm font-semibold">{referenceFile ? referenceFile.name : "Chọn ảnh, đặc tả hoặc sơ đồ từ máy"}</p>
+                        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{!referenceFile ? "Dung lượng tối đa 10 MB." : referenceType ? "Bấm Gắn tài liệu để dùng tệp cho lần sinh này." : "Chọn loại tài liệu bên dưới để gắn tệp."}</p>
+                      </div>
+                      <Button ref={referenceFileButtonRef} type="button" size="sm" variant={referenceFile ? "outline" : "default"} disabled={referenceBusy} onClick={() => technicalReferenceInputRef.current?.click()}>{referenceFile ? "Đổi tệp" : "Chọn tệp"}</Button>
+                    </div>
+                  </>}
+                  {referenceMode === "link" && <Field label="Dán đường dẫn tới tài liệu">
+                    <Input ref={referenceLinkRef} type="url" value={reference.url} disabled={referenceBusy}
+                      onChange={(event) => setReference((current) => ({ ...current, url: event.target.value, type: "" }))}
+                      aria-invalid={invalidReferenceLink || undefined} aria-describedby={invalidReferenceLink ? "test-case-reference-link-hint" : undefined}
+                      placeholder={referenceGuide?.type === "UI" ? "Ví dụ: https://www.figma.com/design/…" : "Ví dụ: https://…/openapi.json"} />
+                    {invalidReferenceLink && <span id="test-case-reference-link-hint" className="text-xs font-normal text-amber-800 dark:text-amber-200">Dán đường dẫn đầy đủ bắt đầu bằng https:// hoặc http://, không kèm thông tin đăng nhập.</span>}
+                  </Field>}
+                  {referenceMode !== "library" && hasReferenceInput && (
+                    <div className="mt-3 space-y-3 border-t border-amber-100 pt-3 dark:border-amber-900">
+                      <div className="grid items-end gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+                        <Field label="Loại tài liệu">
+                          <Select aria-describedby={referenceGuide ? "test-case-reference-guide" : undefined} value={referenceType} disabled={referenceBusy} onChange={(event) => setReference((current) => ({ ...current, type: event.target.value }))}>
+                            <option value="" disabled>Chọn loại phù hợp</option>
+                            {referenceGuide && <optgroup label="Phù hợp với mục đang bổ sung">{referenceGuide.accepted.map((type) => <option key={type} value={type}>{technicalReferenceLabels[type]}</option>)}</optgroup>}
+                            {Object.keys(technicalReferenceLabels).filter((type) => !referenceGuide?.accepted.includes(type)).map((type) => <option key={type} value={type}>{technicalReferenceLabels[type]}</option>)}
+                          </Select>
+                        </Field>
+                        <Button type="button" disabled={!referenceType || invalidReferenceLink || referenceBusy} onClick={addCurrentReference}>
+                          {referenceBusy ? "Đang gắn tài liệu…" : referenceMode === "link" ? "Kiểm tra và gắn liên kết" : "Gắn tài liệu"}
+                        </Button>
+                      </div>
+                      {!referenceType && <p className="text-xs text-amber-800 dark:text-amber-200">Chọn đúng loại để Studio biết tài liệu này dùng cho phần nào.</p>}
+                      <details className="text-sm">
+                        <summary className="cursor-pointer font-medium text-slate-600 dark:text-slate-300">Thêm tên và phiên bản (tùy chọn)</summary>
+                        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                          <Field label="Tên tài liệu"><Input value={reference.title} disabled={referenceBusy} onChange={(event) => setReference((current) => ({ ...current, title: event.target.value }))} /></Field>
+                          <Field label="Phiên bản"><Input value={reference.version} disabled={referenceBusy} onChange={(event) => setReference((current) => ({ ...current, version: event.target.value }))} placeholder="Ví dụ: v2.1" /></Field>
+                        </div>
+                      </details>
+                    </div>
+                  )}
+                  {referenceMode === "library" && <>
+                    <div className="grid items-end gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+                      <Field label="Chọn tài liệu đã lưu">
+                        <Select ref={referenceLibraryRef} aria-label="Tài liệu kỹ thuật đã lưu trong Project" value={librarySelection?._id || ""} onChange={(event) => setSelectedLibraryReferenceId(event.target.value)} disabled={technicalReferencesQuery.isLoading || referenceBusy}>
+                          <option value="">{technicalReferencesQuery.isLoading ? "Đang tải thư viện…" : "Chọn tài liệu và phiên bản"}</option>
+                          {availableReferences.map((item) => <option key={item._id} value={item._id}>{item.title}{item.version ? ` · ${item.version}` : ""} · {technicalReferenceLabels[item.type] || item.type}</option>)}
+                        </Select>
+                      </Field>
+                      <Button type="button" disabled={!librarySelection || referenceBusy} onClick={() => { attachReference(librarySelection); setSelectedLibraryReferenceId(""); setReferenceGuide(null); }}>Gắn tài liệu</Button>
+                    </div>
+                    {!technicalReferencesQuery.isLoading && !availableReferences.length && <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">Đợt này chưa có tài liệu phù hợp. Thêm tệp hoặc liên kết trước, sau đó bạn có thể dùng lại ở đây.</p>}
+                  </>}
+                </div>
+                {references.length > 0 && <div>
+                  <h4 className="text-sm font-semibold text-emerald-900 dark:text-emerald-100">Tài liệu đã gắn ({references.length})</h4>
+                  <ul className="mt-2 space-y-1">
+                    {references.map((item, index) => <li key={item._id || item.url} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm dark:border-emerald-900 dark:bg-emerald-950/25">
+                      <div className="min-w-0"><p className="break-words font-semibold">{item.title || item.url}</p><p className="text-xs text-slate-600 dark:text-slate-300">{technicalReferenceLabels[item.type] || item.type}{item.version ? ` · ${item.version}` : ""}</p></div>
+                      <Button type="button" size="sm" variant="ghost" aria-label={`Bỏ gắn ${item.title || item.url}`} onClick={() => setReferences((current) => current.filter((_, itemIndex) => itemIndex !== index))}>Bỏ gắn</Button>
+                    </li>)}
+                  </ul>
+                </div>}
+              </div>
             </section>
           </div>
-        </details>
-        <div className={`mt-4 rounded-xl border p-3 text-sm ${readiness.tone}`}>
-          <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{readiness.title}</span><span className="rounded-full border border-current/20 bg-white/60 px-2 py-0.5 text-xs">{withTechnicalContext ? "Có bối cảnh kỹ thuật" : "Test Basis + Test Plan"}</span>{missingReferenceGroups.map((item) => <span key={item.type} className="rounded-full border border-current/20 bg-white/60 px-2 py-0.5 text-xs">Thiếu {item.type}</span>)}</div>{readinessHasAssumptions && <details className="group w-full"><summary className="mt-1 cursor-pointer list-none text-right text-xs font-semibold underline underline-offset-2"><span className="group-open:hidden">Xem chi tiết</span><span className="hidden group-open:inline">Thu gọn</span></summary><div className="mt-3 grid gap-2 sm:grid-cols-2">{withTechnicalContext && !technicalContextProvided && <div className="rounded-lg border border-current/15 bg-white/60 p-3 text-xs leading-5 dark:bg-slate-950/20"><p className="font-semibold">Bối cảnh kỹ thuật</p><p className="mt-1">Chưa khai báo thành phần kỹ thuật. AI vẫn có thể thiết kế từ Test Basis và Test Plan nhưng phải đánh dấu những chi tiết chưa có bằng chứng là “Cần xác nhận”.</p></div>}{missingReferenceGroups.map((item) => <div key={item.type} className="rounded-lg border border-current/15 bg-white/60 p-3 text-xs leading-5 dark:bg-slate-950/20"><p className="font-semibold">{item.type} Test Case</p><p className="mt-1">Cần bổ sung {item.label}. Nếu chưa có tài liệu này, AI không được suy đoán chi tiết kỹ thuật và kết quả sinh phải được đánh dấu “Cần xác nhận”.</p></div>)}</div></details>}</div>
-          {!readinessHasAssumptions && <p className="mt-1 text-xs opacity-80">Đủ dữ liệu cho mục tiêu đầu ra đã chọn.</p>}
-        </div>
-        <div className="mt-4 rounded-xl border border-slate-200 bg-white/70 p-3 dark:border-slate-700 dark:bg-slate-950/30">
+          <details className="rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-900/60">
+            <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Tùy chọn nâng cao</summary>
+            <div className="space-y-4 border-t border-slate-200 p-4 dark:border-slate-700">
+              <div className="grid gap-3 md:grid-cols-2">
+                <Field label="Tình huống muốn kiểm thử"><Select value={generationConfig.polarity} onChange={(event) => setGenerationConfig((current) => ({ ...current, polarity: event.target.value }))}><option value="both">Cả thao tác hợp lệ và tình huống lỗi</option><option value="positive">Chỉ thao tác hợp lệ</option><option value="negative">Chỉ tình huống lỗi</option></Select></Field>
+                <Field label="Mức chi tiết"><Select value={generationConfig.detailLevel} onChange={(event) => setGenerationConfig((current) => ({ ...current, detailLevel: event.target.value }))}><option value="Scenario">Tóm tắt tình huống</option><option value="Standard">Các bước và kết quả mong đợi</option><option value="Detailed">Chi tiết từng bước và dữ liệu</option></Select></Field>
+              </div>
+              <div><p className="text-sm font-semibold">Kỹ thuật kiểm thử</p><div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {[
+                  ["Equivalence Partitioning", "Chia dữ liệu thành nhóm giống nhau", "Ví dụ: thử một giá trị đại diện cho nhóm hợp lệ."],
+                  ["Boundary Value Analysis", "Thử các giá trị sát giới hạn", "Ví dụ: thử ngay dưới, đúng và ngay trên giới hạn."],
+                  ["Decision Table", "Thử các tổ hợp điều kiện", "Ví dụ: đủ điều kiện và còn hạn mới áp được voucher."],
+                  ["State Transition", "Kiểm tra đổi trạng thái", "Ví dụ: đơn chuyển từ Chờ xác nhận sang Đã xác nhận."],
+                  ["Use Case testing", "Kiểm tra theo luồng sử dụng", "Ví dụ: kiểm tra luồng đặt đơn chính và luồng thay thế."],
+                  ["Error Guessing", "Thử các lỗi thường gặp", "Ví dụ: gửi biểu mẫu hai lần hoặc bỏ trống trường."],
+                ].map(([value, label, example]) => <label key={value} className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 p-3 text-sm has-[:checked]:border-violet-400 has-[:checked]:bg-violet-50 dark:border-slate-700 dark:has-[:checked]:bg-violet-950/35">
+                  <input type="checkbox" className="mt-0.5 accent-violet-600" checked={generationConfig.techniques.includes(value)}
+                    onChange={(event) => setGenerationConfig((current) => ({ ...current, techniques: event.target.checked ? [...current.techniques, value] : current.techniques.filter((item) => item !== value) }))} />
+                  <span><strong>{label}</strong><span className="mt-0.5 block text-xs text-slate-600 dark:text-slate-300">{example}</span></span>
+                </label>)}
+              </div></div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {[["includeSecurity", "Bảo mật", "Ví dụ: kiểm tra quyền truy cập theo vai trò."], ["includeAccessibility", "Khả năng tiếp cận", "Ví dụ: kiểm tra thao tác bằng bàn phím."]].map(([key, label, example]) => (
+                  <label key={key} className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 p-3 text-sm dark:border-slate-700"><input type="checkbox" className="mt-0.5 accent-violet-600" checked={generationConfig[key]} onChange={(event) => setGenerationConfig((current) => ({ ...current, [key]: event.target.checked }))} /><span><strong>{label}</strong><span className="mt-0.5 block text-xs text-slate-600 dark:text-slate-300">{example}</span></span></label>
+                ))}
+              </div>
+            </div>
+          </details>
+        </section>
+        <section aria-label="Mức sẵn sàng sinh Test Case" className={`mt-4 rounded-xl border p-4 text-sm ${readiness.tone}`}>
+          <div className="flex flex-wrap items-center gap-2" aria-live="polite">
+            <h3 className="font-semibold">{readiness.title}</h3>
+            <span className="rounded-full border border-current/20 px-2 py-0.5 text-xs">{technicalContextProvided ? "Đã bổ sung bối cảnh kỹ thuật" : withTechnicalContext ? "Chưa nhập bối cảnh kỹ thuật" : "Dùng yêu cầu nền tảng từ Test Plan"}</span>
+          </div>
+          {readinessHasAssumptions && <>
+            <p className="mt-1 text-xs">Bấm vào mục cần bổ sung để đến đúng ô nhập. Bạn vẫn có thể sinh Test Case. Studio sẽ đánh dấu chi tiết thiếu căn cứ là “Cần xác nhận”.</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {firstEditablePlatform && !technicalContextProvided && <Button type="button" variant="outline" size="sm" onClick={openPlatformInput}>Bổ sung bối cảnh kỹ thuật <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" /></Button>}
+              {missingReferenceGroups.map((group) => <Button key={group.type} type="button" variant="outline" size="sm" disabled={referenceBusy} onClick={() => openReferenceInput(group)}>{group.action} <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" /></Button>)}
+            </div>
+          </>}
+        </section>
+        <div className="document-toolbar mt-4">
           {!generationSelectionReady && <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200"><span className="font-bold">Còn thiếu:</span><span>{generationBlockedReason}</span></div>}
           <div className="flex flex-wrap gap-2">
           <Button
-            disabled={generateCases.isPending || readinessBlocked}
+            disabled={generateCases.isPending}
             onClick={requestCaseGeneration}
           >
             <Sparkles className="h-4 w-4" />
@@ -2410,12 +2699,20 @@ function TestCaseStep({
           </div>
         </div>
       </div>
+      {latestCases.length > 0 && (
+        <TestCaseReviewPanel key={latestCases[0]._id} cases={latestCases} profile={currentProfile} planName={designPlan.name} latest download={download}
+          action={<Button type="button" variant="ghost" onClick={() => setCaseTab("saved")}>Xem tất cả Test Case đã lưu</Button>}>
+          <SavedCaseList key={latestCases[0]._id} cases={latestCases} suites={availableSuites} renderDetails={renderCaseDetails} />
+        </TestCaseReviewPanel>
+      )}
+      </>}
+      {caseTab === "saved" && <>
       {!reviewers.length &&
         currentCases.some((item) =>
           ["Draft", "Rejected"].includes(item.status),
         ) && (
           <p className="mt-4 text-xs leading-5 text-amber-700 dark:text-amber-300">
-            Cần một người duyệt khác có quyền duyệt Test Case trong project.{" "}
+            Chưa tải được danh sách người duyệt trong project.{" "}
             <Link
               className="font-semibold underline"
               to={`/projects/${projectId}`}
@@ -2425,72 +2722,15 @@ function TestCaseStep({
             .
           </p>
         )}
-      {currentCases.length > 0 && (
-        <div className="mt-7 border-t border-slate-200 pt-5 dark:border-slate-700"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-semibold">Test Case đã lưu</p><p className="mt-1 text-xs text-slate-500">Hiển thị 5 mục cập nhật gần nhất; quản lý toàn bộ trong Thư viện tài liệu.</p></div><Button asChild><Link to={caseLibraryUrl}>Mở Thư viện Test Case <ArrowRight className="h-4 w-4" /></Link></Button></div><div className="mt-4 grid gap-3 sm:grid-cols-3"><div className="rounded-xl border border-slate-200 p-4 dark:border-slate-700"><p className="text-2xl font-bold">{currentCases.length}</p><p className="mt-1 text-xs text-slate-500">Tổng Test Case</p></div><div className="rounded-xl border border-amber-300 bg-amber-50/60 p-4 dark:border-amber-900 dark:bg-amber-950/20"><p className="text-2xl font-bold text-amber-700 dark:text-amber-300">{currentCases.filter((item) => ["Draft", "NeedsReview", "Rejected"].includes(item.status)).length}</p><p className="mt-1 text-xs text-amber-700 dark:text-amber-300">Cần rà soát</p></div><div className="rounded-xl border border-emerald-300 bg-emerald-50/60 p-4 dark:border-emerald-900 dark:bg-emerald-950/20"><p className="text-2xl font-bold text-emerald-700 dark:text-emerald-300">{currentCases.filter((item) => item.status === "Approved").length}</p><p className="mt-1 text-xs text-emerald-700 dark:text-emerald-300">Đã duyệt</p></div></div>
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-200 bg-violet-50/50 p-4 dark:border-violet-900 dark:bg-violet-950/20">
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold">Xuất một workbook Excel theo nhóm chức năng</p>
-            <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-              Không phụ thuộc Test Case được sinh riêng lẻ hay hàng loạt. Hệ thống sẽ gom {currentCases.length} Test Case thành một file, gồm {exportGroups.length} sheet chức năng và các sheet tổng hợp/truy vết.
-            </p>
-            <div className="mt-3 flex flex-wrap gap-1.5">{exportGroups.map(([group, count]) => <span key={group} className="rounded-full border border-violet-200 bg-white px-2.5 py-1 text-[11px] font-medium text-violet-800 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-200">{group} · {count} TC</span>)}</div>
-          </div>
-          <Button
-            variant="outline"
-            onClick={() =>
-              download(
-                () => testCaseApi.exportMany(currentCases.map((item) => item._id)),
-                `test-cases-${currentProfile.name || "e2e"}.xlsx`,
-              )
-            }
-          >
-            <Download className="h-4 w-4" />
-            Tải 1 Excel theo nhóm
-          </Button>
-        </div></div>
+      {sortedCases.length > 0 && (
+        <TestCaseReviewPanel key={currentProfile._id} cases={sortedCases} profile={currentProfile} planName={designPlan.name} download={download}
+          action={<Button variant="ghost" asChild><Link to={caseLibraryUrl}>Mở Thư viện Test Case <ArrowRight aria-hidden="true" className="h-4 w-4" /></Link></Button>}>
+          <SavedCaseList key={currentProfile._id} cases={sortedCases} suites={availableSuites} renderDetails={renderCaseDetails}
+            reviewers={reviewers} onSubmitMany={canSubmitReview ? submitMany : undefined} reviewBusy={submitCase.isPending} />
+        </TestCaseReviewPanel>
       )}
-      <div className="mt-5 space-y-4">
-        {recentCases.map((item) => (
-          <div key={item._id} className="rounded-xl border p-3">
-            <div className="mb-2 flex justify-end">
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() =>
-                  download(
-                    () => e2eApi.exportArtifact("test-case", item._id, "xlsx"),
-                    `test-case-${item.testCaseId || item._id}.xlsx`,
-                  )
-                }
-              >
-                <Download className="h-3.5 w-3.5" />
-                Tải riêng (.xlsx)
-              </Button>
-            </div>
-            <TestCaseCard
-              testCase={item}
-              canApprove={false}
-              canSubmitReview={Boolean(
-                user?.role?.permissions?.includes("testcase:create"),
-              )}
-              pendingReview={null}
-              reviewers={reviewers}
-              busy={editCase.isPending || submitCase.isPending}
-              onEdit={(id, body) => editCase.mutateAsync({ id, body })}
-              onSubmitReview={(id, body) =>
-                submitCase.mutateAsync({ id, body })
-              }
-              onDecision={() => {}}
-            />
-          </div>
-        ))}
-        {!currentCases.length && (
-          <p className="py-8 text-center text-sm text-slate-400">
-            Chưa có Test Case. Chọn đủ ba mục bên trên rồi nhấn “Sinh Test
-            Case”.
-          </p>
-        )}
-      </div>
+      {!currentCases.length && <p className="py-8 text-center text-sm text-slate-500">Chưa có Test Case trong đợt này.</p>}
+      </>}
     </Card>
   );
 }

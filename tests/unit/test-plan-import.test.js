@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const ExcelJS = require('exceljs');
+const { Document, Packer, Paragraph, Table, TableCell, TableRow } = require('docx');
 
 const { extractDocumentText } = require('../../services/documentExtractionService');
 const { parseImportedTestPlanText, normalizeImportedTestPlan, importedPlanMissingFields } = require('../../controllers/executionController');
@@ -17,6 +18,8 @@ Tiêu chí bắt đầu
 Tiêu chí kết thúc
 - Không còn lỗi Critical
 Môi trường: Staging · Chrome
+Vai trò và trách nhiệm
+QA | Thiết kế và chạy Test Case
 Rủi ro
 Môi trường không ổn định | Chuẩn bị dữ liệu trước | QA
 `, 'plan.docx'));
@@ -24,8 +27,31 @@ Môi trường không ổn định | Chuẩn bị dữ liệu trước | QA
   assert.match(parsed.scope, /Đặt món/);
   assert.deepEqual(parsed.objectives, ['Xác nhận luồng đặt món']);
   assert.equal(parsed.risks[0].owner, 'QA');
+  assert.deepEqual(parsed.rolesResponsibilities, [{ role: 'QA', responsibilities: 'Thiết kế và chạy Test Case' }]);
   assert.deepEqual(importedPlanMissingFields(parsed), []);
   assert.equal(parsed.approvalStatus, undefined);
+});
+
+test('DOCX role assignments preserve table cells and take precedence over invalid AI output', async () => {
+  const rows = [
+    ['Vai trò', 'Trách nhiệm'],
+    ['QA Lead', 'Rà soát độ bao phủ, phân công và duyệt báo cáo.'],
+    ['Developer', 'Cung cấp build và sửa lỗi.'],
+    ['Environment Owner', ''],
+  ];
+  const document = new Document({ sections: [{ children: [
+    new Paragraph('14 VAI TRÒ VÀ TRÁCH NHIỆM'),
+    new Table({ rows: rows.map((row) => new TableRow({ children: row.map((value) =>
+      new TableCell({ children: [new Paragraph(value)] })) })) }),
+    new Paragraph('Tên cá nhân được điền khi kế hoạch được duyệt.'),
+  ] }] });
+  const extracted = await extractDocumentText({ buffer: await Packer.toBuffer(document), extension: '.docx', includeTables: true });
+  assert.deepEqual(extracted.tables, [rows]);
+  const fallback = parseImportedTestPlanText(extracted.text, 'plan.docx');
+  assert.deepEqual(fallback.rolesResponsibilities, []);
+  const result = normalizeImportedTestPlan({ rolesResponsibilities: [{ role: 'Vai trò', responsibilities: '' }] }, fallback, extracted.tables);
+  assert.deepEqual(result.rolesResponsibilities, rows.slice(1).map(([role, responsibilities]) => ({ role, responsibilities })));
+  assert(importedPlanMissingFields(result).some(({ field }) => field === 'rolesResponsibilities'));
 });
 
 test('XLSX Test Plan content is extracted as labeled text', async () => {

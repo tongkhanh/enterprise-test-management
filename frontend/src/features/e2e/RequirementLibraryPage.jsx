@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { FunctionalGroupFilter, FunctionalGroupReview, matchesFunctionalGroup, useFunctionalGroups } from "./FunctionalGroups";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, BookOpenCheck } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -6,12 +8,16 @@ import { e2eApi, workspaceApi } from "@/api/client";
 import { Button, Card, Select } from "@/components/ui";
 import { PageHeader } from "@/components/common/PageKit";
 import { RequirementLibrary } from "./QAWorkflow";
+import { showRequirementBaselineResult } from "./requirementBaselineFeedback";
+import { runApprovalBatches } from "./approvalBatch";
 
 export default function RequirementLibraryPage({ embedded = false, documentType = "Requirement" }) {
   const navigate = useNavigate();
   const [search, setSearch] = useSearchParams();
   const projects = useQuery({ queryKey: ["projects"], queryFn: workspaceApi.projects });
   const activeProject = search.get("project") || projects.data?.[0]?._id || "";
+  const [group, setGroup] = useState("");
+  const { data: groupOptions } = useFunctionalGroups(activeProject);
   const profiles = useQuery({
     queryKey: ["system-profiles", activeProject],
     queryFn: () => e2eApi.profiles(activeProject),
@@ -34,11 +40,10 @@ export default function RequirementLibraryPage({ embedded = false, documentType 
     onError: (error) => toast.error(error.message),
   });
   const bulkDecide = useMutation({
-    mutationFn: ({ ids, decision }) => e2eApi.decideRequirementsBulk({ ids, decision, reviewNote: decision === "Baselined" ? (window.prompt("Ghi chú duyệt hàng loạt; nếu có tự duyệt hãy nêu rõ lý do:") || "") : "" }),
-    onSuccess: (result) => {
-      const summary = result.summary || {};
-      toast.success(`Đã xử lý ${summary.succeeded || 0}/${summary.requested || 0} Requirement.`);
-      requirements.refetch(); profiles.refetch();
+    mutationFn: ({ ids, decision, reviewNote }) => runApprovalBatches(ids, (batch) => e2eApi.decideRequirementsBulk({ ids: batch, decision, reviewNote })),
+    onSuccess: async (result) => {
+      await Promise.all([requirements.refetch(), profiles.refetch()]);
+      showRequirementBaselineResult(result);
     },
     onError: (error) => toast.error(error.message),
   });
@@ -68,7 +73,7 @@ export default function RequirementLibraryPage({ embedded = false, documentType 
     },
     onError: (error) => toast.error(error.message),
   });
-  const items = (requirements.data || []).filter((item) => documentType === "Change Request" ? item.type === "ChangeRequest" : item.type !== "ChangeRequest");
+  const items = (requirements.data || []).filter((item) => matchesFunctionalGroup(item, group)).filter((item) => documentType === "Change Request" ? item.type === "ChangeRequest" : item.type !== "ChangeRequest");
   const baselined = items.filter((item) => item.status === "Baselined");
   const workflowUrl = `/ai-generator?${new URLSearchParams({ project: String(activeProject || ""), profile: String(activeProfile?._id || ""), step: "requirement" }).toString()}`;
   const updateContext = (changes) => {
@@ -78,7 +83,8 @@ export default function RequirementLibraryPage({ embedded = false, documentType 
   };
 
   const library = !activeProfile ? <Card className="p-8 text-center text-sm text-slate-500">Chọn Project và đợt tạo tài liệu để mở thư viện.</Card> : <Card className="p-5 sm:p-6">
-    <RequirementLibrary items={items} baselined={baselined} decide={decide} bulkDecide={bulkDecide} update={update} supplementDocument={supplementDocument} initialRequirementId={search.get("requirement") || ""} onNext={() => navigate(`/ai-generator?${new URLSearchParams({ project: String(activeProject), profile: String(activeProfile._id), step: "plan" }).toString()}`)} />
+    <div className="mb-4 flex flex-wrap gap-2"><FunctionalGroupFilter groups={groupOptions?.groups} value={group} onChange={setGroup} /><FunctionalGroupReview project={activeProject} onSaved={() => requirements.refetch()} /></div>
+    <RequirementLibrary items={items} baselined={baselined} decide={decide} bulkDecide={bulkDecide} update={update} supplementDocument={supplementDocument} profileId={activeProfile._id} documentType={documentType} initialRequirementId={search.get("requirement") || ""} onNext={() => navigate(`/ai-generator?${new URLSearchParams({ project: String(activeProject), profile: String(activeProfile._id), step: "plan" }).toString()}`)} />
   </Card>;
   if (embedded) return library;
   return <div className="space-y-5 pb-8">

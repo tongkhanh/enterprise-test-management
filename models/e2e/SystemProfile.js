@@ -59,6 +59,7 @@ const systemProfileSchema = new Schema({
       confirmedAt: { type: Date, default: null },
     },
     finalizations: { type: [Schema.Types.Mixed], default: [] },
+    suiteHandoffs: { type: Map, of: Schema.Types.Mixed, default: undefined },
   },
   status: { type: String, enum: ['Draft', 'Analyzing', 'Ready', 'Failed', 'Archived'], default: 'Draft' },
   createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },

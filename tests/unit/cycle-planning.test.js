@@ -7,6 +7,35 @@ test('weekly selection uses remaining whole-cycle capacity and prioritizes risk'
   const result = planning.choose([item('low', 'Low'), item('critical', 'Critical'), item('high', 'High')], { total: 1, estimatedMinutes: 10 }, { maxCases: 3, capacityMinutes: 30 });
   assert.deepEqual(result.map((row) => row.boardItemId), ['critical', 'high']);
 });
+
+const inSuite = (suiteId) => ({ suiteHandoff: { id: suiteId } });
+
+test('Suite planning keeps the backlog group together while case planning can prioritize part of it', () => {
+  const items = [item('a', 'High', 40, inSuite('checkout')), item('b', 'Critical', 30, inSuite('checkout')), item('c', 'Medium', 20, inSuite('menu'))];
+  const budget = { capacityMinutes: 60, maxCases: 0 };
+  const occupied = { estimatedMinutes: 0, total: 0 };
+  const grouped = planning.choose(items, occupied, budget, [{ boardItemId: 'a' }], 'grouped');
+  assert.deepEqual(grouped.recommendations.map((row) => row.boardItemId), ['c']);
+  assert.equal(grouped.unassigned.length, 2);
+  const byCase = planning.choose(items.slice(0, 2), occupied, budget, [{ boardItemId: 'a' }], 'cases');
+  assert.deepEqual(byCase.recommendations.map((row) => row.boardItemId), ['a']);
+  assert.throws(() => planning.validateSuiteSelection(items, ['a']), /một phần Suite/);
+  assert.doesNotThrow(() => planning.validateSuiteSelection(items, ['a', 'b']));
+});
+
+test('Suite roadmaps keep membership intact and report why a Suite could not be scheduled', () => {
+  const items = [
+    item('a', 'Critical', 40, inSuite('checkout')), item('b', 'High', 40, inSuite('checkout')),
+    item('c', 'Medium', 5, inSuite('missing')), item('d', 'Medium', 0, inSuite('missing')),
+    item('e', 'Medium', 20, inSuite('menu')), item('f', 'Medium', 20, inSuite('menu')),
+  ];
+  const options = { cycleCount: 2, capacityMinutes: 60 };
+  const grouped = planning.buildRoadmap(items, { ...options, suiteStrategy: 'grouped' });
+  assert.deepEqual(grouped.cycles.filter((cycle) => cycle.assignments.length).map((cycle) => cycle.assignments.map((row) => row.boardItemId)), [['e', 'f']]);
+  assert.match(grouped.unassigned.find((row) => row.boardItemId === 'c').reason, /case khác/);
+  const byCase = planning.buildRoadmap(items.slice(0, 2), { ...options, suiteStrategy: 'cases' });
+  assert.deepEqual(byCase.cycles.map((cycle) => cycle.assignments.map((row) => row.boardItemId)), [['a'], ['b']]);
+});
 test('already assigned, unreviewed, and unknown estimates are excluded', () => {
   const result = planning.choose([item('assigned', 'Critical', 5, { cycle: 'c2' }), item('review', 'High', 5, { reviewState: 'NeedsReview' }), item('unknown', 'High', 0), item('good')], { total: 0, estimatedMinutes: 0 }, { maxCases: 10, capacityMinutes: 60 });
   assert.deepEqual(result.map((row) => row.boardItemId), ['good']);
@@ -57,6 +86,36 @@ test('roadmap calculates the minimum Cycle count and assigns every estimated cas
   assert.deepEqual([...assigned].sort(), ['critical', 'high', 'low']);
   assert.equal(new Set(assigned).size, assigned.length);
   assert.ok(result.cycles.every((cycle) => cycle.estimatedMinutes <= cycle.capacityMinutes));
+});
+
+test('roadmap counts the chosen Cycle in the total and respects its occupied capacity', () => {
+  const existing = { _id: 'current', name: '2/12/2026', capacityMinutes: 60, maxCases: 3, occupied: { total: 2, estimatedMinutes: 40, unknownEstimates: 0 } };
+  const result = planning.buildRoadmap([item('a', 'Critical', 35), item('b', 'High', 20)], {
+    suiteStrategy: 'cases', capacityMinutes: 60, cycleCount: 2, cycleCountMode: 'total', existingCycles: [existing],
+  });
+  assert.equal(result.cycles.length, 2);
+  assert.equal(result.cycles[0].existingCycleId, 'current');
+  assert.deepEqual(result.cycles.map((cycle) => cycle.assignments.map((row) => row.boardItemId)), [['b'], ['a']]);
+  assert.throws(() => planning.roadmapScope({ cycleCount: 1, cycleCountMode: 'total' }, 2), /Tổng số Cycle/);
+  assert.throws(() => planning.roadmapScope({ cycleCount: 2, cycleCountMode: 'new' }, 1), /không hợp lệ|hợp lệ/);
+  assert.equal(planning.buildRoadmap([item('a')], { cycleCount: 2, cycleCountMode: 'new' }).cycles.filter((cycle) => !cycle.existingCycleId).length, 2);
+});
+
+test('single Cycle context keeps scheduled and executed cases distinct', () => {
+  const cycles = [
+    { _id: 'past', startDate: '2026-11-15', endDate: '2026-11-20' },
+    { _id: 'now', startDate: '2026-12-02', endDate: '2026-12-07' },
+    { _id: 'future', startDate: '2026-12-09', endDate: '2026-12-12' },
+  ];
+  const rows = [
+    item('a', 'High', 10, { ...inSuite('suite'), cycle: 'past', status: 'Done', planningResult: 'Failed' }),
+    item('b', 'High', 10, { ...inSuite('suite'), cycle: 'future', status: 'Todo' }),
+    item('c', 'High', 0, inSuite('suite')),
+  ];
+  const result = planning.cyclePlanningContext(rows, cycles, 'now');
+  assert.deepEqual(result.totals, { suites: 1, cases: 3, backlog: 1, scheduled: 2, missingEstimates: 1 });
+  assert.equal(result.before[0].suites[0].failed, 1);
+  assert.equal(result.after[0].suites[0].recordedResults, 0);
 });
 test('roadmap honors an explicit Cycle count and spreads work across requested Cycles', () => {
   const result = planning.buildRoadmap([item('a'), item('b'), item('c'), item('d')], { capacityMinutes: 60, maxCases: 10, cycleCount: 3 });

@@ -1,3 +1,8 @@
+export function effectiveScriptSuite(suites, selectedSuite) {
+  if (suites.length === 1) return suites[0][0]
+  return suites.some(([id]) => id === selectedSuite) ? selectedSuite : ''
+}
+
 export function caseIdOf(script) {
   return String(script.testCase?._id || script.testCase || '')
 }

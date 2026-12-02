@@ -1,13 +1,15 @@
 const mongoose = require('mongoose');
 const {
   BoardItem, Sprint, ProjectLabel, ProjectMembership, TestCase,
-  TestPlan, TestRun, TestExecution, AutomationScript, TestEnvironment,
+  TestPlan, TestRun, TestExecution, AutomationScript, TestEnvironment, SystemProfile,
 } = require('../models');
 const { AppError, assertObjectId, send } = require('../utils/http');
 const { assertProjectAccess } = require('../services/projectAccessService');
 const { recordProjectActivity } = require('../services/projectActivityService');
 const { nextPosition } = require('../services/boardService');
-const { deriveExecutionReadiness, assignExecutionModes } = require('../services/executionModeService');
+const { entriesOf, previewSuiteHandoffs, publishSuiteHandoff } = require('../services/suiteHandoffService');
+const { deriveExecutionReadiness, assignExecutionModes, scriptFitsEnvironment } = require('../services/executionModeService');
+const scriptFields = 'testCase sourceCaseUpdatedAt status engine revision createdAt generationEnvironment runtimeUrl preparation.inputHash';
 
 const STATUSES = ['Backlog', 'Todo', 'InProgress', 'InReview', 'Done'];
 const transitions = {
@@ -23,7 +25,7 @@ const itemPopulate = [
     path: 'testCase',
     select: 'title description preconditions priority type status estimatedTime testSteps tags storyCoverage targetUrl automationCandidate executionProfile e2e.systemProfile testSuite userStory createdBy updatedAt',
     populate: [
-      { path: 'testSuite', select: 'name project' },
+      { path: 'testSuite', select: 'name project isDesignIntake' },
       { path: 'userStory', select: 'title acceptanceCriteria' },
       { path: 'createdBy', select: 'fullName email' },
     ],
@@ -38,7 +40,7 @@ const itemPopulate = [
 const attachReadiness = async (items) => {
   const caseIds = items.map((item) => item.testCase?._id).filter(Boolean);
   const scripts = caseIds.length
-    ? await AutomationScript.find({ testCase: { $in: caseIds }, archivedAt: null }).select('testCase sourceCaseUpdatedAt status engine revision createdAt').sort('-createdAt').lean()
+    ? await AutomationScript.find({ testCase: { $in: caseIds }, archivedAt: null }).select(scriptFields).sort('-createdAt').lean()
     : [];
   const byCase = new Map();
   scripts.forEach((script) => {
@@ -48,11 +50,38 @@ const attachReadiness = async (items) => {
   });
   return items.map((item) => {
     const plain = typeof item.toObject === 'function' ? item.toObject() : item;
+    const relevant = byCase.get(String(plain.testCase?._id)) || [];
     return {
       ...plain,
-      executionReadiness: deriveExecutionReadiness(plain.testCase, byCase.get(String(plain.testCase?._id)) || []),
+      executionReadiness: {
+        ...deriveExecutionReadiness(plain.testCase, relevant),
+        hasScript: relevant.length > 0,
+        runtimes: relevant.filter((script) => deriveExecutionReadiness(plain.testCase, [script]).automationReady)
+          .map((script) => ({ targetUrl: script.runtimeUrl || '', environmentId: script.preparation ? String(script.generationEnvironment || '') : null })),
+      },
     };
   });
+};
+
+const listSuiteHandoffs = async (req, res) => {
+  assertObjectId(req.params.profileId, 'Đợt tài liệu');
+  const profile = await SystemProfile.findById(req.params.profileId).select('project workflow.suiteHandoffs').lean();
+  if (!profile) throw new AppError('Không tìm thấy đợt tài liệu.', 404);
+  await assertProjectAccess(req.user, profile.project);
+  send(res, (await previewSuiteHandoffs(profile, null)).map(({ members, ...preview }) => preview));
+};
+
+const handoffSuite = async (req, res) => {
+  const { profileId, suiteId } = req.params;
+  assertObjectId(profileId, 'Đợt tài liệu');
+  assertObjectId(suiteId, 'Test Suite');
+  const profile = await SystemProfile.findById(profileId).select('project').lean();
+  if (!profile) throw new AppError('Không tìm thấy đợt tài liệu.', 404);
+  await assertProjectAccess(req.user, profile.project, { permission: 'testcase:update' });
+  const result = await publishSuiteHandoff(profileId, profile.project, suiteId, req.body?.token, req.user._id);
+  req._auditEntityId = profileId;
+  req._auditAfter = result;
+  send(res, result);
 };
 
 const listBoard = async (req, res) => {
@@ -60,7 +89,7 @@ const listBoard = async (req, res) => {
   await assertProjectAccess(req.user, req.query.project);
   const filter = { project: req.query.project, isArchived: false };
   if (req.query.cycle === 'backlog') filter.cycle = null;
-  else if (req.query.cycle) {
+  else if (req.query.cycle && req.query.cycle !== 'all') {
     assertObjectId(req.query.cycle, 'Cycle ID');
     filter.$or = [{ cycle: req.query.cycle }, { cycle: null }];
   }
@@ -70,7 +99,31 @@ const listBoard = async (req, res) => {
     filter.testCase = { $in: caseIds };
   }
   const items = await BoardItem.find(filter).sort({ status: 1, position: 1, createdAt: 1 }).populate(itemPopulate);
-  const enriched = await attachReadiness(items);
+  const profiles = await SystemProfile.find({ project: req.query.project, 'workflow.suiteHandoffs': { $exists: true } }).select('name workflow.suiteHandoffs').lean();
+  const published = new Map();
+  for (const profile of profiles) {
+    for (const [suiteId, snapshot] of entriesOf(profile)) {
+      const group = { id: `${profile._id}:${suiteId}`, suiteId, name: snapshot.name, round: profile.name, revision: snapshot.revision, publishedAt: snapshot.publishedAt };
+      for (const member of snapshot.cases || []) {
+        const previous = published.get(member.id);
+        if (!previous || new Date(previous.publishedAt) <= new Date(group.publishedAt)) published.set(member.id, group);
+      }
+    }
+  }
+  const visible = items.filter((item) => item.testCase && (!item.studioHandoffManaged
+    || published.has(String(item.testCase._id)) || item.cycle || item.assignee || item.testPlan || item.testRun || item.status !== 'Backlog'));
+  const enriched = await attachReadiness(visible);
+  const runIds = [...new Set(enriched.map((item) => item.testRun?._id?.toString()).filter(Boolean))];
+  const results = runIds.length ? await TestExecution.find({ testRun: { $in: runIds }, testCase: { $in: enriched.map((item) => item.testCase._id) } }).select('testCase testRun result').sort({ updatedAt: -1 }).lean() : [];
+  const resultByKey = new Map();
+  for (const entry of results) {
+    const key = `${entry.testRun}:${entry.testCase}`;
+    if (!resultByKey.has(key)) resultByKey.set(key, entry.result);
+  }
+  for (const item of enriched) {
+    item.suiteHandoff = published.get(String(item.testCase._id));
+    item.executionResult = item.testRun && resultByKey.get(`${item.testRun._id}:${item.testCase._id}`);
+  }
   const columns = Object.fromEntries(STATUSES.map((status) => [status, []]));
   enriched.forEach((item) => columns[item.status].push(item));
   send(res, { columns, items: enriched, statuses: STATUSES, transitions });
@@ -200,10 +253,18 @@ const createPlanFromBoard = async (req, res) => {
   const profileIds = [...new Set(items.map((item) => String(item.testCase?.e2e?.systemProfile || '')).filter(Boolean))];
   if (profileIds.length > 1) throw new AppError('Các Test Case E2E phải thuộc cùng một System Profile để tạo một Test Run.', 409);
 
+  let selectedEnvironment = null;
+  if (executionMode === 'Automation') {
+    if (!testEnvironment) throw new AppError('Automation Run cần một Test Environment đang Ready.', 409);
+    assertObjectId(testEnvironment, 'Test Environment ID');
+    selectedEnvironment = await TestEnvironment.findOne({ _id: testEnvironment, project, status: 'Ready' });
+    if (!selectedEnvironment) throw new AppError('Test Environment không thuộc Project hoặc chưa sẵn sàng.', 409);
+  }
   const scripts = await AutomationScript.find({ testCase: { $in: items.map((item) => item.testCase._id) }, archivedAt: null })
-    .select('testCase sourceCaseUpdatedAt status engine revision createdAt').sort('-createdAt').lean();
+    .select(scriptFields).sort('-createdAt').lean();
   const scriptsByCase = new Map();
   scripts.forEach((script) => {
+    if (selectedEnvironment && !scriptFitsEnvironment(script, selectedEnvironment)) return;
     const key = String(script.testCase);
     if (!scriptsByCase.has(key)) scriptsByCase.set(key, []);
     scriptsByCase.get(key).push(script);
@@ -218,14 +279,7 @@ const createPlanFromBoard = async (req, res) => {
     })),
   });
   if (assignments.blocked.length) {
-    throw new AppError('Một số Test Case chưa sẵn sàng cho phương thức thực thi đã chọn.', 409, { blocked: assignments.blocked });
-  }
-  let selectedEnvironment = null;
-  if (assignments.groups.Automation.length) {
-    if (!testEnvironment) throw new AppError('Automation Run cần một Test Environment đang Ready.', 409);
-    assertObjectId(testEnvironment, 'Test Environment ID');
-    selectedEnvironment = await TestEnvironment.findOne({ _id: testEnvironment, project, status: 'Ready' });
-    if (!selectedEnvironment) throw new AppError('Test Environment không thuộc Project hoặc chưa sẵn sàng.', 409);
+    throw new AppError(selectedEnvironment ? 'Một số case thiếu revision đã duyệt phù hợp với môi trường đã chọn.' : 'Một số Test Case chưa sẵn sàng cho phương thức thực thi đã chọn.', 409, { blocked: assignments.blocked });
   }
 
   const session = await mongoose.startSession();
@@ -283,4 +337,4 @@ const createPlanFromBoard = async (req, res) => {
   send(res, result, 201);
 };
 
-module.exports = { listBoard, getBoardItem, updateBoardItem, moveBoardItem, reorderColumn, createPlanFromBoard };
+module.exports = { listBoard, listSuiteHandoffs, handoffSuite, getBoardItem, updateBoardItem, moveBoardItem, reorderColumn, createPlanFromBoard };

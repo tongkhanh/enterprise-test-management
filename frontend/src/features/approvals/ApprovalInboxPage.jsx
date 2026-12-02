@@ -22,6 +22,7 @@ import {
 import { toast } from 'sonner'
 
 import { executionApi, requirementApi, testCaseApi } from '@/api/client'
+import { runApprovalItems } from '@/features/e2e/approvalBatch'
 import {
   Badge,
   Button,
@@ -279,11 +280,9 @@ export default function ApprovalInboxPage() {
   // Workspace member can see items they submitted and items assigned to them.
   // The API enforces Project membership and prevents a maker from approving
   // their own artefact.
-  const queryString = `reviewer=${idOf(user)}&limit=100`
-
   const reviewsQuery = useQuery({
-    queryKey: ['approval-inbox', idOf(user), queryString],
-    queryFn: () => testCaseApi.reviews(queryString),
+    queryKey: ['approval-inbox', idOf(user)],
+    queryFn: () => testCaseApi.reviewsAll(idOf(user)),
     enabled: Boolean(user),
   })
   const plansQuery = useQuery({ queryKey: ['test-plan-approval-inbox', idOf(user)], queryFn: executionApi.planApprovals, enabled: Boolean(user) })
@@ -319,6 +318,37 @@ export default function ApprovalInboxPage() {
   const actionableQaStories = useMemo(() => qaPendingStories.filter((story) => (
     story.viewerPermissions?.canReviewQaTestability
   )), [qaPendingStories, user])
+  const readyForStoryDecision = (items) => items.filter((story) => story.quality?.canApprove !== false)
+  const readyBusinessStories = readyForStoryDecision(actionableBusinessStories)
+  const readyQaStories = readyForStoryDecision(actionableQaStories)
+  const selfBusinessStories = actionableBusinessStories.filter((story) => story.viewerPermissions?.businessApproval?.requiresReason)
+  const selfQaStories = actionableQaStories.filter((story) => story.viewerPermissions?.qaApproval?.requiresReason)
+  const readySelfBusinessStories = readyForStoryDecision(selfBusinessStories)
+  const readySelfQaStories = readyForStoryDecision(selfQaStories)
+  const bulkStoryDecision = useMutation({
+    mutationFn: ({ ids, phase, reviewNote }) => runApprovalItems(ids, (id) => phase === 'business'
+      ? requirementApi.decideBusiness(id, { decision: 'BusinessConfirmed', reviewNote })
+      : requirementApi.decideQaTestability(id, { decision: 'Testable', reviewNote })),
+    onSuccess: ({ summary, results }) => {
+      const title = `Đã xác nhận ${summary.succeeded}/${summary.requested} User Story.`
+      if (summary.failed) toast.warning(title, { description: results.find(({ success }) => !success)?.reason })
+      else toast.success(title)
+      queryClient.invalidateQueries({ queryKey: ['approval-user-stories'] })
+      queryClient.invalidateQueries({ queryKey: ['stories'] })
+      queryClient.invalidateQueries({ queryKey: ['document-library-stories'] })
+    },
+  })
+  const confirmAllStories = (items, phase) => {
+    if (!items.length || bulkStoryDecision.isPending) return
+    const label = phase === 'business' ? 'Xác nhận nghiệp vụ' : 'Xác nhận khả năng kiểm thử'
+    if (!window.confirm(`${label} cho ${items.length} User Story đủ điều kiện đang chờ bạn trong hộp duyệt?`)) return
+    const approvalKey = phase === 'business' ? 'businessApproval' : 'qaApproval'
+    const requiresReason = items.some((item) => item.viewerPermissions?.[approvalKey]?.requiresReason)
+    const note = requiresReason ? window.prompt('Lý do tự duyệt áp dụng chung (tối thiểu 10 ký tự):', '') : `${label} hàng loạt.`
+    if (note === null) return
+    if (requiresReason && note.trim().length < 10) return toast.error('Lý do tự duyệt phải có tối thiểu 10 ký tự.')
+    bulkStoryDecision.mutate({ ids: items.map(idOf), phase, reviewNote: note.trim() })
+  }
 
   const reviews = useMemo(() => {
     if (Array.isArray(reviewsQuery.data)) return reviewsQuery.data
@@ -389,6 +419,7 @@ export default function ApprovalInboxPage() {
         setReviewNote('')
         queryClient.invalidateQueries({ queryKey: ['approval-inbox'] })
         queryClient.invalidateQueries({ queryKey: ['ai-generated-test-cases'] })
+        queryClient.invalidateQueries({ queryKey: ['e2e-cases'] })
         queryClient.invalidateQueries({ queryKey: ['kanban-board'] })
       }
     },
@@ -434,21 +465,22 @@ export default function ApprovalInboxPage() {
   }
   const selectableVisible = visibleReviews.filter((review) => review.status === 'Pending' && actionableReviews.some((item) => idOf(item) === idOf(review)))
   const allVisibleSelected = selectableVisible.length > 0 && selectableVisible.every((review) => selectedReviewIds.includes(idOf(review)))
-  const bulkDecision = async (decision) => {
-    if (bulkDecisionPending || !selectedReviewIds.length) return
+  const bulkDecision = async (decision, ids = selectedReviewIds) => {
+    const scope = new Set(selectableVisible.map(idOf))
+    const idsToProcess = ids.filter((id) => scope.has(id))
+    if (bulkDecisionPending || !idsToProcess.length) return
+    if (decision === 'Approved' && !window.confirm(`Duyệt ${idsToProcess.length} Test Case đang chờ bạn trong kết quả lọc?`)) return
     const note = decision === 'Rejected' ? window.prompt('Lý do từ chối áp dụng cho các Test Case đã chọn:') : 'Đã review và duyệt hàng loạt.'
     if (decision === 'Rejected' && !note?.trim()) return
-    const idsToProcess = [...selectedReviewIds]
     setBulkDecisionPending(true)
     try {
-      const results = await Promise.allSettled(idsToProcess.map((reviewId) => decisionMutation.mutateAsync({ reviewId, decision, note: note?.trim() || '', silent: true })))
-      const succeeded = results.filter((result) => result.status === 'fulfilled').length
-      const failedResults = results.filter((result) => result.status === 'rejected')
-      const failed = failedResults.length
+      const { results, summary: { succeeded, failed } } = await runApprovalItems(idsToProcess, (reviewId) => testCaseApi.decide(reviewId, { decision, reviewNote: note?.trim() || '' }))
+      const failedResults = results.filter((result) => !result.success)
 
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['approval-inbox'] }),
         queryClient.invalidateQueries({ queryKey: ['ai-generated-test-cases'] }),
+        queryClient.invalidateQueries({ queryKey: ['e2e-cases'] }),
         queryClient.invalidateQueries({ queryKey: ['kanban-board'] }),
       ])
 
@@ -458,13 +490,13 @@ export default function ApprovalInboxPage() {
         return
       }
 
-      const firstError = failedResults[0]?.reason?.message
+      const firstError = failedResults[0]?.reason
       toast.error(
         succeeded
           ? `Đã xử lý ${succeeded}/${idsToProcess.length} Test Case; ${failed} mục thất bại${firstError ? `: ${firstError}` : '.'}`
           : firstError || `Không thể xử lý ${failed} Test Case.`,
       )
-      setSelectedReviewIds(idsToProcess.filter((_, index) => results[index].status === 'rejected'))
+      setSelectedReviewIds(failedResults.map(({ id }) => id))
     } finally {
       setBulkDecisionPending(false)
     }
@@ -509,11 +541,41 @@ export default function ApprovalInboxPage() {
         </Card>
       </div>
 
-      {(businessPendingStories.some((story) => idOf(story.createdBy) === idOf(user) && story.viewerPermissions?.canConfirmBusiness) || qaPendingStories.some((story) => idOf(story.createdBy) === idOf(user) && story.viewerPermissions?.canReviewQaTestability)) && <Card className="border-amber-300 bg-amber-50 p-5"><p className="text-sm font-bold text-amber-900">Ngoại lệ dự án nhỏ</p><p className="mt-1 text-xs leading-5 text-amber-800">Chỉ dùng khi Project không có reviewer độc lập. Quality Gate vẫn được kiểm tra và lý do được lưu audit.</p><div className="mt-3 space-y-2">{businessPendingStories.filter((story) => idOf(story.createdBy) === idOf(user) && story.viewerPermissions?.canConfirmBusiness).map((story) => <div key={`self-business-${story._id}`} className="flex flex-col justify-between gap-2 rounded-lg bg-white p-3 sm:flex-row sm:items-center"><span className="text-sm font-medium">{story.title} · Xác nhận nghiệp vụ</span><Button size="sm" onClick={() => { const reason = window.prompt('Lý do tự duyệt (tối thiểu 10 ký tự):'); if (reason?.trim()) storyDecisionMutation.mutate({ id: story._id, decision: 'BusinessConfirmed', reviewNote: reason.trim() }) }}>Tự duyệt có lý do</Button></div>)}{qaPendingStories.filter((story) => idOf(story.createdBy) === idOf(user) && story.viewerPermissions?.canReviewQaTestability).map((story) => <div key={`self-qa-${story._id}`} className="flex flex-col justify-between gap-2 rounded-lg bg-white p-3 sm:flex-row sm:items-center"><span className="text-sm font-medium">{story.title} · Xác nhận khả năng kiểm thử</span><Button size="sm" onClick={() => { const reason = window.prompt('Lý do tự duyệt QA (tối thiểu 10 ký tự):'); if (reason?.trim()) qaStoryDecisionMutation.mutate({ id: story._id, decision: 'Testable', reviewNote: reason.trim() }) }}>Tự duyệt có lý do</Button></div>)}</div></Card>}
+      {(selfBusinessStories.length > 0 || selfQaStories.length > 0) && (
+        <Card className="border-amber-300 bg-amber-50 p-5 dark:border-amber-800 dark:bg-amber-950/25">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-bold text-amber-900 dark:text-amber-200">Ngoại lệ dự án nhỏ</p>
+              <p className="mt-1 text-xs leading-5 text-amber-800 dark:text-amber-200">Chỉ dùng khi Project chưa có người duyệt độc lập. Lý do tự duyệt được lưu cho từng User Story.</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {selfBusinessStories.length > 0 && <Button size="sm" variant="outline"
+                disabled={!readySelfBusinessStories.length || bulkStoryDecision.isPending || storyDecisionMutation.isPending}
+                onClick={() => confirmAllStories(readySelfBusinessStories, 'business')}>
+                Tự duyệt nghiệp vụ tất cả ({readySelfBusinessStories.length})
+              </Button>}
+              {selfQaStories.length > 0 && <Button size="sm"
+                disabled={!readySelfQaStories.length || bulkStoryDecision.isPending || qaStoryDecisionMutation.isPending}
+                onClick={() => confirmAllStories(readySelfQaStories, 'qa')}>
+                {bulkStoryDecision.isPending ? 'Đang xử lý…' : `Tự duyệt QA tất cả (${readySelfQaStories.length})`}
+              </Button>}
+            </div>
+          </div>
+          <div className="mt-3 space-y-2">
+            {[...selfBusinessStories.map((story) => ({ story, phase: 'business' })), ...selfQaStories.map((story) => ({ story, phase: 'qa' }))].map(({ story, phase }) => (
+              <div key={phase + '-' + story._id} className="flex flex-col justify-between gap-2 rounded-lg bg-white p-3 sm:flex-row sm:items-center dark:bg-slate-900">
+                <span className="text-sm font-medium">{story.title} · {phase === 'business' ? 'Xác nhận nghiệp vụ' : 'Xác nhận khả năng kiểm thử'}</span>
+                <Button size="sm" disabled={story.quality?.canApprove === false || bulkStoryDecision.isPending || storyDecisionMutation.isPending || qaStoryDecisionMutation.isPending}
+                  onClick={() => confirmAllStories([story], phase)}>Tự duyệt có lý do</Button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
-      {businessPendingStories.length > 0 && <Card className="border-violet-200 bg-violet-50/40 p-5"><div className="mb-4"><p className="text-xs font-bold uppercase tracking-wide text-violet-700">Bước 1 · User Story chờ Business Owner xác nhận nghiệp vụ</p><p className="mt-1 text-sm text-slate-600">Business Owner xác nhận phạm vi và Acceptance Criteria. Sau đó User Story mới chuyển sang hàng chờ QA rà soát khả năng kiểm thử.</p></div><div className="space-y-3">{businessPendingStories.map((story) => { const ownStory = idOf(story.createdBy) === idOf(user); const canDecide = story.viewerPermissions?.canConfirmBusiness && !ownStory; const isDeciding = storyDecisionMutation.isPending && idOf(storyDecisionMutation.variables?.id) === idOf(story); const currentProjectRole = story.viewerPermissions?.projectRole; return <div key={story._id} className="rounded-xl border border-violet-100 bg-white p-4"><div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-semibold text-slate-900">{story.title}</p><Badge tone={canDecide ? 'violet' : 'amber'}>{canDecide ? 'Cần bạn xác nhận nghiệp vụ' : ownStory ? 'Bạn đã gửi' : 'Chờ Business Owner'}</Badge></div><p className="mt-1 text-sm text-slate-600">{story.description}</p><p className="mt-2 text-xs text-slate-500">Người tạo: {personName(story.createdBy)}</p><div className="mt-2 flex flex-wrap gap-1.5">{(story.acceptanceCriteria || []).slice(0, 4).map((item, index) => <Badge key={index} tone="slate">AC {index + 1}: {item.criteria}</Badge>)}</div><WorkflowContext context={story.workflowContext} /></div>{canDecide ? <div className="flex shrink-0 gap-2"><Button variant="outline" className="border-rose-200 text-rose-600" disabled={isDeciding} onClick={() => { const note = window.prompt('Lý do từ chối nghiệp vụ:'); if (note?.trim()) storyDecisionMutation.mutate({ id: story._id, decision: 'BusinessRejected', reviewNote: note }) }}>{isDeciding && storyDecisionMutation.variables?.decision === 'BusinessRejected' ? 'Đang từ chối…' : 'Từ chối'}</Button><Button disabled={isDeciding} onClick={() => storyDecisionMutation.mutate({ id: story._id, decision: 'BusinessConfirmed', reviewNote: 'Đã xác nhận phạm vi nghiệp vụ và Acceptance Criteria.' })}><Check size={16} />{isDeciding && storyDecisionMutation.variables?.decision === 'BusinessConfirmed' ? 'Đang xác nhận…' : 'Xác nhận nghiệp vụ'}</Button></div> : <p className="shrink-0 text-xs font-medium text-amber-700">{ownStory ? 'Người tạo không thể tự xác nhận' : currentProjectRole ? `Vai trò tại ${story.project?.name || 'Project'} là ${roleLabel(currentProjectRole)}, cần Business Owner` : `Tài khoản chưa có membership trong ${story.project?.name || 'Project'}`}</p>}</div></div> })}</div></Card>}
+      {businessPendingStories.length > 0 && <Card className="border-violet-200 bg-violet-50/40 p-5"><div className="mb-4"><p className="text-xs font-bold uppercase tracking-wide text-violet-700">Bước 1 · User Story chờ Business Owner xác nhận nghiệp vụ</p><p className="mt-1 text-sm text-slate-600">Business Owner xác nhận phạm vi và Acceptance Criteria. Sau đó User Story mới chuyển sang hàng chờ QA rà soát khả năng kiểm thử.</p><Button size="sm" className="mt-3" disabled={!readyBusinessStories.length || bulkStoryDecision.isPending || storyDecisionMutation.isPending} onClick={() => confirmAllStories(readyBusinessStories, "business")}>Xác nhận nghiệp vụ tất cả ({readyBusinessStories.length})</Button></div><div className="space-y-3">{businessPendingStories.map((story) => { const ownStory = idOf(story.createdBy) === idOf(user); const canDecide = story.viewerPermissions?.canConfirmBusiness && !ownStory; const isDeciding = storyDecisionMutation.isPending && idOf(storyDecisionMutation.variables?.id) === idOf(story); return <div key={story._id} className="rounded-xl border border-violet-100 bg-white p-4"><div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-semibold text-slate-900">{story.title}</p><Badge tone={canDecide ? 'violet' : 'amber'}>{canDecide ? 'Cần bạn xác nhận nghiệp vụ' : ownStory ? 'Bạn đã gửi' : 'Chờ Business Owner'}</Badge></div><p className="mt-1 text-sm text-slate-600">{story.description}</p><p className="mt-2 text-xs text-slate-500">Người tạo: {personName(story.createdBy)}</p><div className="mt-2 flex flex-wrap gap-1.5">{(story.acceptanceCriteria || []).slice(0, 4).map((item, index) => <Badge key={index} tone="slate">AC {index + 1}: {item.criteria}</Badge>)}</div><WorkflowContext context={story.workflowContext} /></div>{canDecide ? <div className="flex shrink-0 gap-2"><Button variant="outline" className="border-rose-200 text-rose-600" disabled={isDeciding} onClick={() => { const note = window.prompt('Lý do từ chối nghiệp vụ:'); if (note?.trim()) storyDecisionMutation.mutate({ id: story._id, decision: 'BusinessRejected', reviewNote: note }) }}>{isDeciding && storyDecisionMutation.variables?.decision === 'BusinessRejected' ? 'Đang từ chối…' : 'Từ chối'}</Button><Button disabled={isDeciding} onClick={() => storyDecisionMutation.mutate({ id: story._id, decision: 'BusinessConfirmed', reviewNote: 'Đã xác nhận phạm vi nghiệp vụ và Acceptance Criteria.' })}><Check size={16} />{isDeciding && storyDecisionMutation.variables?.decision === 'BusinessConfirmed' ? 'Đang xác nhận…' : 'Xác nhận nghiệp vụ'}</Button></div> : <p className="shrink-0 text-xs font-medium text-amber-700">{story.viewerPermissions?.businessApproval?.message || (ownStory ? 'Xem ngoại lệ tự duyệt ở trên' : 'Chờ người có quyền xác nhận nghiệp vụ tại Project')}</p>}</div></div> })}</div></Card>}
 
-      {qaPendingStories.length > 0 && <Card className="border-sky-200 bg-sky-50/40 p-5"><div className="mb-4"><p className="text-xs font-bold uppercase tracking-wide text-sky-700">Bước 2 · User Story chờ QA rà soát khả năng kiểm thử</p><p className="mt-1 text-sm text-slate-600">Nghiệp vụ đã được Business Owner xác nhận. QA kiểm tra độ rõ ràng, Acceptance Criteria và dữ liệu cần thiết trước khi tài liệu được duyệt.</p></div><div className="space-y-3">{qaPendingStories.map((story) => { const ownStory = idOf(story.createdBy) === idOf(user); const canDecide = story.viewerPermissions?.canReviewQaTestability && !ownStory; const isDeciding = qaStoryDecisionMutation.isPending && idOf(qaStoryDecisionMutation.variables?.id) === idOf(story); return <div key={story._id} className="rounded-xl border border-sky-100 bg-white p-4"><div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-semibold text-slate-900">{story.title}</p><Badge tone={canDecide ? 'blue' : 'amber'}>{canDecide ? 'Cần bạn rà soát QA' : ownStory ? 'Bạn đã gửi' : 'Chờ QA'}</Badge></div><p className="mt-1 text-sm text-slate-600">{story.description}</p><p className="mt-2 text-xs text-slate-500">Người tạo: {personName(story.createdBy)}</p><div className="mt-2 flex flex-wrap gap-1.5">{(story.acceptanceCriteria || []).slice(0, 4).map((item, index) => <Badge key={index} tone="slate">AC {index + 1}: {item.criteria}</Badge>)}</div><WorkflowContext context={story.workflowContext} /></div>{canDecide ? <div className="flex shrink-0 gap-2"><Button variant="outline" className="border-amber-200 text-amber-700" disabled={isDeciding} onClick={() => { const note = window.prompt('Nội dung cần Business Owner làm rõ:'); if (note?.trim()) qaStoryDecisionMutation.mutate({ id: story._id, decision: 'NeedsClarification', reviewNote: note }) }}>{isDeciding && qaStoryDecisionMutation.variables?.decision === 'NeedsClarification' ? 'Đang gửi…' : 'Cần làm rõ'}</Button><Button disabled={isDeciding} onClick={() => qaStoryDecisionMutation.mutate({ id: story._id, decision: 'Testable', reviewNote: 'QA đã rà soát và xác nhận User Story đủ khả năng kiểm thử.' })}><Check size={16} />{isDeciding && qaStoryDecisionMutation.variables?.decision === 'Testable' ? 'Đang xác nhận…' : 'Xác nhận có thể kiểm thử'}</Button></div> : <p className="shrink-0 text-xs font-medium text-amber-700">{ownStory ? 'Người tạo không thể tự rà soát QA' : 'Tài khoản này không giữ vai trò QA'}</p>}</div></div> })}</div></Card>}
+      {qaPendingStories.length > 0 && <Card className="border-sky-200 bg-sky-50/40 p-5"><div className="mb-4"><p className="text-xs font-bold uppercase tracking-wide text-sky-700">Bước 2 · User Story chờ QA rà soát khả năng kiểm thử</p><p className="mt-1 text-sm text-slate-600">Nghiệp vụ đã được Business Owner xác nhận. QA kiểm tra độ rõ ràng, Acceptance Criteria và dữ liệu cần thiết trước khi tài liệu được duyệt.</p><Button size="sm" className="mt-3" disabled={!readyQaStories.length || bulkStoryDecision.isPending || qaStoryDecisionMutation.isPending} onClick={() => confirmAllStories(readyQaStories, "qa")}>Xác nhận khả năng kiểm thử tất cả ({readyQaStories.length})</Button>{!readyQaStories.length && qaPendingStories[0]?.viewerPermissions?.qaApproval?.message && <p className="mt-2 text-sm text-amber-800 dark:text-amber-200">{qaPendingStories[0].viewerPermissions.qaApproval.message}</p>}</div><div className="space-y-3">{qaPendingStories.map((story) => { const ownStory = idOf(story.createdBy) === idOf(user); const canDecide = story.viewerPermissions?.canReviewQaTestability && !ownStory; const isDeciding = qaStoryDecisionMutation.isPending && idOf(qaStoryDecisionMutation.variables?.id) === idOf(story); return <div key={story._id} className="rounded-xl border border-sky-100 bg-white p-4"><div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-semibold text-slate-900">{story.title}</p><Badge tone={canDecide ? 'blue' : 'amber'}>{canDecide ? 'Cần bạn rà soát QA' : ownStory ? 'Bạn đã gửi' : 'Chờ QA'}</Badge></div><p className="mt-1 text-sm text-slate-600">{story.description}</p><p className="mt-2 text-xs text-slate-500">Người tạo: {personName(story.createdBy)}</p><div className="mt-2 flex flex-wrap gap-1.5">{(story.acceptanceCriteria || []).slice(0, 4).map((item, index) => <Badge key={index} tone="slate">AC {index + 1}: {item.criteria}</Badge>)}</div><WorkflowContext context={story.workflowContext} /></div>{canDecide ? <div className="flex shrink-0 gap-2"><Button variant="outline" className="border-amber-200 text-amber-700" disabled={isDeciding} onClick={() => { const note = window.prompt('Nội dung cần Business Owner làm rõ:'); if (note?.trim()) qaStoryDecisionMutation.mutate({ id: story._id, decision: 'NeedsClarification', reviewNote: note }) }}>{isDeciding && qaStoryDecisionMutation.variables?.decision === 'NeedsClarification' ? 'Đang gửi…' : 'Cần làm rõ'}</Button><Button disabled={isDeciding} onClick={() => qaStoryDecisionMutation.mutate({ id: story._id, decision: 'Testable', reviewNote: 'QA đã rà soát và xác nhận User Story đủ khả năng kiểm thử.' })}><Check size={16} />{isDeciding && qaStoryDecisionMutation.variables?.decision === 'Testable' ? 'Đang xác nhận…' : 'Xác nhận có thể kiểm thử'}</Button></div> : <p className="shrink-0 text-xs font-medium text-amber-700">{story.viewerPermissions?.qaApproval?.message || (ownStory ? 'Xem ngoại lệ tự duyệt ở trên' : 'Chờ người có quyền QA tại Project')}</p>}</div></div> })}</div></Card>}
 
       {visiblePlans.length > 0 && <section className="space-y-3"><div><p className="text-xs font-bold uppercase tracking-wide text-violet-700">Test Plan chờ phê duyệt</p><p className="mt-1 text-sm text-slate-600">QA duyệt theo luồng chuẩn; nếu Project không có QA, Business Owner được giao duyệt thay theo ngoại lệ Project nhỏ.</p></div>{visiblePlans.map((plan) => <PlanApprovalCard key={plan._id} plan={plan} pending={planDecisionMutation.isPending} onDecision={openPlanDecision} />)}</section>}
 
@@ -584,7 +646,7 @@ export default function ApprovalInboxPage() {
 
       {!reviewsQuery.isLoading && visibleReviews.length > 0 && (
         <div className="space-y-4">
-          {!!selectableVisible.length && <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-200 bg-violet-50 p-3"><label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={allVisibleSelected} disabled={bulkDecisionPending} onChange={() => setSelectedReviewIds(allVisibleSelected ? [] : selectableVisible.map((item) => idOf(item)))} className="h-4 w-4 accent-violet-600" />Chọn tất cả kết quả đang hiển thị</label><div className="flex gap-2"><span className="self-center text-xs">Đã chọn {selectedReviewIds.length}</span><Button size="sm" variant="outline" disabled={!selectedReviewIds.length || decisionMutation.isPending || bulkDecisionPending} onClick={() => bulkDecision('Rejected')}>Từ chối đã chọn</Button><Button size="sm" disabled={!selectedReviewIds.length || decisionMutation.isPending || bulkDecisionPending} onClick={() => bulkDecision('Approved')}>{bulkDecisionPending ? `Đang xử lý ${selectedReviewIds.length} mục…` : 'Duyệt đã chọn'}</Button></div></div>}
+          {!!selectableVisible.length && <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-200 bg-violet-50 p-3"><label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={allVisibleSelected} disabled={bulkDecisionPending} onChange={() => setSelectedReviewIds(allVisibleSelected ? [] : selectableVisible.map((item) => idOf(item)))} className="h-4 w-4 accent-violet-600" />Chọn tất cả kết quả đang hiển thị</label><div className="flex gap-2"><span className="self-center text-xs">Đã chọn {selectedReviewIds.length}</span><Button size="sm" variant="outline" disabled={!selectedReviewIds.length || decisionMutation.isPending || bulkDecisionPending} onClick={() => bulkDecision('Rejected')}>Từ chối đã chọn</Button><Button size="sm" disabled={!selectedReviewIds.length || decisionMutation.isPending || bulkDecisionPending} onClick={() => bulkDecision('Approved')}>{bulkDecisionPending ? `Đang xử lý ${selectedReviewIds.length} mục…` : 'Duyệt đã chọn'}</Button><Button size="sm" disabled={decisionMutation.isPending || bulkDecisionPending} onClick={() => bulkDecision("Approved", selectableVisible.map(idOf))}>Duyệt tất cả ({selectableVisible.length})</Button></div></div>}
           {visibleReviews.map((review) => (
             <div key={review._id} className="flex items-start gap-3"><input type="checkbox" aria-label={`Chọn ${review.testCase?.title || 'Test Case'}`} className="mt-6 h-4 w-4 accent-violet-600" disabled={!selectableVisible.some((item) => idOf(item) === idOf(review))} checked={selectedReviewIds.includes(idOf(review))} onChange={() => setSelectedReviewIds((current) => current.includes(idOf(review)) ? current.filter((id) => id !== idOf(review)) : [...current, idOf(review)])} /><div className="min-w-0 flex-1"><ReviewCard
               key={review._id}

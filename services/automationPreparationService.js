@@ -3,6 +3,7 @@ const { SystemProfile, EnvironmentSecret, UseCase } = require('../models');
 const { Dataset, Fixture } = require('../models/execution-automation/AutomationResources');
 const { decryptCredential } = require('./integrationCredentialService');
 const { AppError } = require('../utils/http');
+const { normalizeInputs } = require('./automationInputService');
 
 function sameOriginUrl(value, base) {
   const url = URL.parse(value, base);
@@ -38,7 +39,24 @@ async function resolvePreparation({ environment, input, engine, testCase, projec
   }
   const incompleteStep = testCase?.testSteps?.find((step) => !String(step.action || '').trim() || !String(step.expectedResult || '').trim());
   if (incompleteStep) throw new AppError(`Bước ${incompleteStep.stepNumber} cần thao tác và kết quả mong đợi.`, 422);
-  const entryPath = input.entryPath || testCase?.e2e?.routeCoverage?.[0] || '';
+  const inputMode = input.inputMode === 'confirmed' ? 'confirmed' : undefined;
+  const inputs = inputMode ? normalizeInputs(input.inputs) : undefined;
+  const extraRoles = inputMode ? [...new Set(input.extraRoles || [])] : [];
+  if (extraRoles.length > 10 || extraRoles.some((name) => !['guest', ...profile?.roles?.map((item) => item.name) || []].includes(name))) {
+    throw new AppError('Chọn vai trò của từng chặng từ hồ sơ môi trường.', 422);
+  }
+  const roleProfiles = new Map(extraRoles.filter((name) => name !== 'guest').map((name) => [name, environment.loginProfiles?.find(
+    (item) => item.role === name && String(item.systemProfile) === String(profile?._id),
+  )]));
+  for (const [name, entry] of roleProfiles) if (!entry) throw new AppError('Thiếu hồ sơ đăng nhập “' + name + '”.', 422);
+  const setup = inputMode && input.setup && (input.setup.note || input.setup.selector) ? {
+    note: String(input.setup.note || '').trim().slice(0, 1000),
+    confirmed: input.setup.confirmed === true,
+    selector: String(input.setup.selector || '').trim().slice(0, 500),
+    expected: String(input.setup.expected || '').trim().slice(0, 500),
+  } : undefined;
+  if (setup && !setup.confirmed && !setup.selector) throw new AppError('Xác nhận đã chuẩn bị dữ liệu hoặc cung cấp CSS selector để kiểm tra điều kiện trước khi chạy.', 422);
+  const entryPath = input.entryPath || testCase?.e2e?.routeCoverage?.find((value) => typeof value === 'string' && (value.startsWith('/') || /^https?:/i.test(value))) || '';
   const entryUrl = sameOriginUrl(entryPath || environment.targetUrl, environment.targetUrl);
   const [dataset, fixture, secrets] = await Promise.all([
     input.dataset && Dataset.findOne({ _id: input.dataset, project }).lean(),
@@ -52,14 +70,21 @@ async function resolvePreparation({ environment, input, engine, testCase, projec
   if (loginProfile && ![loginProfile.usernameSecret, loginProfile.passwordSecret].every((name) => secrets.some((item) => item.name === name))) {
     throw new AppError(`Hồ sơ “${role}” thiếu secret tài khoản hoặc mật khẩu.`, 422);
   }
+  const namedSecrets = [...new Set([
+    ...(inputs || []).filter((field) => field.state === 'secret').map((field) => field.value),
+    ...[...roleProfiles.values()].flatMap((entry) => [entry.usernameSecret, entry.passwordSecret]),
+  ])].sort();
+  const inputSecrets = namedSecrets.length ? await EnvironmentSecret.find({ environment: environment._id, name: { $in: namedSecrets } }).select('name rotatedAt').lean() : [];
+  for (const name of namedSecrets) if (!inputSecrets.some((secret) => secret.name === name)) throw new AppError('Thiếu secret ' + name + ' trong môi trường.', 422);
   const inputHash = createHash('sha256').update(JSON.stringify({
     environment: String(environment._id), url: environment.targetUrl, role, entry: entryUrl.href,
+    ...(inputMode && { inputs, setup, roles: [...roleProfiles], inputSecrets: inputSecrets.sort((a, b) => a.name.localeCompare(b.name)).map((item) => [item.name, item.rotatedAt]) }),
     login: loginProfile?.toObject?.() || loginProfile,
     dataset: [String(dataset?._id || ''), dataset?.updatedAt, dataRow], fixture: [String(fixture?._id || ''), fixture?.updatedAt],
     secrets: (secrets || []).sort((a, b) => a.name.localeCompare(b.name)).map((item) => [item.name, item.rotatedAt]),
   })).digest('hex');
   return { systemProfile: profile?._id, role, entryPath: entryUrl.href, dataset: dataset?._id, fixture: fixture?._id,
-    inputHash, loginProfile, dataRow, datasetColumns: dataset?.columns || [] };
+    inputHash, loginProfile, dataRow, datasetColumns: dataset?.columns || [], inputMode, inputs, setup, extraRoles, roleProfiles };
 }
 
 async function loginConfiguration(environmentId, profile) {

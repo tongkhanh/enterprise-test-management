@@ -16,4 +16,23 @@ export function Textarea({ className, error, ...props }) { return <textarea clas
 export const Card = forwardRef(function Card({ className, children, ...props }, ref) { return <section ref={ref} className={cn('panel glass-card', className)} {...props}><CardScene />{children}</section> })
 export function Badge({ children, tone = 'slate', className }) { const tones = { slate: 'bg-slate-100 text-slate-600', purple: 'bg-primary-50 text-primary-700', green: 'bg-emerald-50 text-emerald-700', red: 'bg-red-50 text-red-700', amber: 'bg-amber-50 text-amber-700', blue: 'bg-blue-50 text-blue-700' }; return <span className={cn('inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-semibold', tones[tone], className)}>{children}</span> }
 export function Skeleton({ className }) { return <div className={cn('animate-pulse rounded-lg bg-slate-200/80', className)} /> }
-export function Dialog({ open, onOpenChange, title, description, children, className }) { return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}><DialogPrimitive.Portal><DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm data-[state=open]:animate-in" /><DialogPrimitive.Content className={cn('fixed left-1/2 top-1/2 z-50 max-h-[88vh] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-xl border bg-white p-6 shadow-2xl outline-none dark:border-slate-700 dark:bg-[#17181d] dark:text-slate-100', className)}><div className="pr-10"><DialogPrimitive.Title className="text-lg font-bold">{title}</DialogPrimitive.Title>{description && <DialogPrimitive.Description className="mt-1 text-sm text-muted-foreground dark:text-slate-400">{description}</DialogPrimitive.Description>}</div><DialogPrimitive.Close className="absolute right-5 top-5 rounded-lg p-1.5 text-slate-400 hover:bg-muted hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-100"><X className="h-4 w-4" /></DialogPrimitive.Close><div className="mt-5">{children}</div></DialogPrimitive.Content></DialogPrimitive.Portal></DialogPrimitive.Root> }
+export function Dialog({
+  open, onOpenChange, title, description, children, className,
+  headerClassName, descriptionClassName, closeClassName, bodyClassName,
+}) {
+  return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+    <DialogPrimitive.Portal>
+      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm data-[state=open]:animate-in" />
+      <DialogPrimitive.Content className={cn('fixed left-1/2 top-1/2 z-50 max-h-[88vh] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-xl border bg-white p-6 shadow-2xl outline-none dark:border-slate-700 dark:bg-[#17181d] dark:text-slate-100', className)}>
+        <div className={cn('pr-10', headerClassName)}>
+          <DialogPrimitive.Title className="text-lg font-bold">{title}</DialogPrimitive.Title>
+          {description && <DialogPrimitive.Description className={cn('mt-1 text-sm text-muted-foreground dark:text-slate-400', descriptionClassName)}>{description}</DialogPrimitive.Description>}
+        </div>
+        <DialogPrimitive.Close aria-label="Đóng" className={cn('absolute right-5 top-5 rounded-lg p-1.5 text-slate-400 hover:bg-muted hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-100', closeClassName)}>
+          <X aria-hidden="true" className="h-4 w-4" />
+        </DialogPrimitive.Close>
+        <div className={cn('mt-5', bodyClassName)}>{children}</div>
+      </DialogPrimitive.Content>
+    </DialogPrimitive.Portal>
+  </DialogPrimitive.Root>
+}

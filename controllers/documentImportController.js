@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 const { DocumentImportBatch, Requirement, UseCase, UserStory, TestPlan, TestCase, SystemProfile } = require('../models');
-const { AppError, send } = require('../utils/http');
+const { AppError, assertObjectId, send } = require('../utils/http');
 const { assertProjectAccess } = require('../services/projectAccessService');
 
 const listImportBatches = async (req, res) => {
@@ -8,10 +8,18 @@ const listImportBatches = async (req, res) => {
   const profile = await SystemProfile.findById(req.query.systemProfile).select('project');
   if (!profile) throw new AppError('System Profile không tồn tại.', 404);
   await assertProjectAccess(req.user, profile.project);
-  const filter = { status: 'Completed', systemProfile: profile._id };
+  const filter = { status: 'Completed', systemProfile: profile._id, purpose: { $ne: 'Revision' } };
   if (req.query.artifactType) filter.artifactType = req.query.artifactType;
-  const rows = await DocumentImportBatch.find(filter).sort('-createdAt').limit(20).lean();
+  const rows = await DocumentImportBatch.find(filter).select('-sharedContext').sort('-createdAt').limit(20).lean();
   send(res, rows);
+};
+
+const getImportContext = async (req, res) => {
+  assertObjectId(req.params.id, 'Lần nhập');
+  const batch = await DocumentImportBatch.findById(req.params.id).select('project fileName sharedContext').lean();
+  if (!batch) throw new AppError('Lần nhập không tồn tại.', 404);
+  await assertProjectAccess(req.user, batch.project);
+  send(res, { fileName: batch.fileName, sharedContext: batch.sharedContext });
 };
 
 const rollbackImportBatch = async (req, res) => {
@@ -19,6 +27,8 @@ const rollbackImportBatch = async (req, res) => {
   if (!batch) throw new AppError('Lần nhập không tồn tại.', 404);
   await assertProjectAccess(req.user, batch.project, { manage: true });
   if (batch.status !== 'Completed') throw new AppError('Lần nhập này đã được hoàn tác hoặc ngừng áp dụng.', 409);
+  if (batch.purpose === 'Revision') throw new AppError('Tài liệu này thuộc lịch sử revision của Requirement.', 409);
+  if (batch.artifactType === 'UserStory') throw new AppError('Lần nhập User Story chưa hỗ trợ hoàn tác hàng loạt.', 409);
   const Model = batch.artifactType === 'Requirement' ? Requirement : UseCase;
   const artifacts = await Model.find({ _id: { $in: batch.createdArtifactIds } }).select('_id status');
   const ids = artifacts.map((item) => item._id);
@@ -66,4 +76,4 @@ const rollbackImportBatch = async (req, res) => {
   send(res, { batchId: batch._id, artifactCount: artifacts.length, referenceCount, mode: batch.rollbackMode }, 200, { message: canDelete ? `Đã hoàn tác và xóa ${artifacts.length} bản nháp chưa được tham chiếu.` : `Không thể xóa an toàn; đã chuyển ${artifacts.length} tài liệu sang Retired và giữ nguyên truy vết.` });
 };
 
-module.exports = { listImportBatches, rollbackImportBatch };
+module.exports = { listImportBatches, getImportContext, rollbackImportBatch };

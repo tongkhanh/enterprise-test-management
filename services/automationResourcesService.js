@@ -53,11 +53,15 @@ async function createBatch({ project, scripts, environment, dataset, fixture, ma
 async function runtimeData(run) {
   const dataset = run.dataset ? await Dataset.findById(run.dataset).select('+encryptedRows') : null;
   const rows = dataset ? JSON.parse(decryptCredential(dataset.encryptedRows)) : [{}];
-  const testCase = run.testCase ? await TestCase.findById(run.testCase).select('generatedTestData').lean() : null;
+  const testCase = !run.inputMode && run.testCase ? await TestCase.findById(run.testCase).select('generatedTestData').lean() : null;
   const defaults = Object.fromEntries(Object.entries(testCase?.generatedTestData || {}).filter(([key, value]) =>
     /^[\w.-]+$/.test(key) && ['string', 'number', 'boolean'].includes(typeof value)
   ));
   const secrets = await EnvironmentSecret.find({ environment: run.environment }).select('+valueCiphertext');
+  if (run.inputMode === 'confirmed') {
+    const secretValues = Object.fromEntries(secrets.map((item) => ['secret:' + item.name, decryptCredential(item.valueCiphertext)]));
+    return { ...secretValues, ...require('./automationInputService').bindInputs(run.inputs, secretValues) };
+  }
   const values = { ...defaults, ...(rows[run.dataRow] || {}), ...Object.fromEntries(secrets.map((x) => [`secret:${x.name}`, decryptCredential(x.valueCiphertext)])) };
   for (const [key, value] of Object.entries(values)) if (typeof value === 'string' && value.startsWith('$secret:')) { const reference = value.slice(1); if (!(reference in values)) throw new AppError(`Secret chưa được cấu hình: ${reference}`, 422); values[key] = values[reference]; }
   return values;
@@ -130,24 +134,40 @@ function initializeAutomationSchedules() {
   }
   refresh().catch(console.error); const timer = setInterval(() => refresh().catch(console.error), 30000); timer.unref();
 }
+const monitoredWorkers = ['environment', 'automation', 'integration'].map((name) => 'service:' + name);
 function startHeartbeat(name) {
-  const os = require('node:os'); const id = `${name}:${os.hostname()}:${process.pid}`;
-  const beat = () => Health.findOneAndUpdate({ name: id }, { lastSeen: new Date(), hostname: os.hostname(), pid: process.pid }, { upsert: true }).catch(console.error);
+  const os = require('node:os');
+  // One heartbeat represents the availability of the service across restarts and replicas.
+  const beat = () => Health.findOneAndUpdate({ name: 'service:' + name }, {
+    $set: { lastSeen: new Date(), hostname: os.hostname(), pid: process.pid, lastAlertAt: null },
+    $setOnInsert: { kind: 'Service' },
+  }, { upsert: true }).catch(console.error);
   beat(); const timer = setInterval(beat, 15000); timer.unref(); return timer;
 }
-function startWorkerWatchdog() {
-  const check = async () => {
-    const cutoff = new Date(Date.now() - 60000);
-    const stale = await Health.find({ lastSeen: { $lt: cutoff }, $or: [{ lastAlertAt: null }, { lastAlertAt: { $lt: new Date(Date.now() - 10 * 60000) } }] });
-    if (!stale.length) return;
-    const { User, Role } = require('../models');
-    const adminRole = await Role.findOne({ name: 'System_Admin' }).select('_id');
-    const admins = adminRole ? await User.find({ role: adminRole._id, status: 'active' }).select('_id') : [];
-    await Promise.all(stale.flatMap((worker) => [
-      Health.updateOne({ _id: worker._id }, { lastAlertAt: new Date() }),
-      ...admins.map((admin) => Notification.create({ recipient: admin._id, type: 'System', title: 'Worker ETMS không phản hồi', message: `${worker.name} mất heartbeat hơn 60 giây.`, link: '/studio/automation-operations' })),
-    ]));
-  };
-  check().catch(console.error); const timer = setInterval(() => check().catch(console.error), 30000); timer.unref(); return timer;
+async function checkWorkerHealth(now = new Date()) {
+  const pending = { lastSeen: { $lt: new Date(now.getTime() - 60000) }, lastAlertAt: null };
+  const stale = await Health.find({ ...pending, name: { $in: monitoredWorkers } }).select('_id');
+  if (!stale.length) return;
+  const { User, Role } = require('../models');
+  const adminRole = await Role.findOne({ name: 'System_Admin' }).select('_id');
+  const admins = adminRole ? await User.find({ role: adminRole._id, status: 'active' }).select('_id') : [];
+  if (!admins.length) return;
+  for (const { _id } of stale) {
+    const worker = await Health.findOneAndUpdate({ _id, ...pending }, { $set: { lastAlertAt: now } }, { new: true });
+    if (!worker) continue;
+    await Notification.insertMany(admins.map((admin) => ({
+      recipient: admin._id, type: 'System', title: 'Worker ETMS không phản hồi',
+      message: `${worker.name.slice('service:'.length)} mất heartbeat hơn 60 giây.`, link: '/studio/automation-operations',
+    })));
+  }
 }
-module.exports = { createBatch, checkResource, runtimeData, substitute, applyFixture, triggerSchedule, initializeAutomationSchedules, startHeartbeat, startWorkerWatchdog, encryptCredential };
+let watchdogTimer;
+function startWorkerWatchdog() {
+  if (watchdogTimer) return watchdogTimer;
+  const check = () => checkWorkerHealth().catch(console.error);
+  check();
+  watchdogTimer = setInterval(check, 30000);
+  watchdogTimer.unref();
+  return watchdogTimer;
+}
+module.exports = { createBatch, checkResource, runtimeData, substitute, applyFixture, triggerSchedule, initializeAutomationSchedules, startHeartbeat, checkWorkerHealth, startWorkerWatchdog, encryptCredential };

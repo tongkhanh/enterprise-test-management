@@ -39,7 +39,7 @@ const markBoardItemNeedsReview = async ({ testCaseId, actor, session }) => {
 };
 
 const backfillApprovedBoardItems = async ({ project = null } = {}) => {
-  const approvedCases = await TestCase.find({ status: { $in: ['Approved', 'Active'] } })
+  const approvedCases = await TestCase.find({ status: { $in: ['Approved', 'Active'] }, 'e2e.systemProfile': null })
     .select('testSuite createdBy estimatedTime status')
     .populate({ path: 'testSuite', select: 'project' });
   if (!approvedCases.length) return 0;

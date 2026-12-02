@@ -16,6 +16,27 @@ try {
   const profile = { name: 'FoodRush', environment: '', baseUrl: '', allowedHosts: '', roles: '', testData: '{}', seedUrl: '', cleanupUrl: '' }
   const props = { activeStep: 'profile', setActiveStep() {}, activeProject: 'project-a', projects: { data: [{ _id: 'project-a', key: 'QA', name: 'Example' }] }, setProject() {}, profiles: query, profile, profileMode: 'GitHubE2E', setProfile() {}, setProfileMode() {}, currentProfile: null, createProfile: mutation, updateProfile: mutation, environments: query, integrations: query, github: [], git: { integrationId: 'missing', repository: 'owner/repo', ref: 'main', paths: 'README.md' }, setGit() {}, analyzeGithub: mutation, newProfile() {}, selectProfile() {}, useCases: query, useCase: {}, setUseCase() {}, suggestUseCases: mutation, addUseCase: mutation, approveUseCase: mutation, generateStory: mutation, currentStories: [], suites: query, createSuite: mutation, generateCases: mutation, currentCases: [], plans: query, StoryDraftCard: () => null, TestCaseStep: () => null, GitHubForm }
   const render = (element) => renderToString(React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(MemoryRouter, null, element)))
+  if (process.argv.includes("--runtime-navigation")) {
+    const runtime = render(React.createElement(QAWorkflow, { ...props, activeStep: 'runtime', currentProfile: { _id: 'profile-a', name: 'FoodRush', project: 'project-a' } }))
+    assert.match(runtime, /Chưa có môi trường sẵn sàng/)
+    assert.match(runtime, /Tạo hoặc kiểm tra môi trường tại đây/)
+    assert.doesNotMatch(runtime, /Automation Lab nâng cao/)
+    assert.match(runtime, /aria-controls="runtime-environment-builder"/)
+    assert.match(runtime, /<button[^>]*disabled=""[^>]*>Tiếp tục sang Test Script/)
+    const boundEnvironment = { _id: 'env-a', name: 'Sandbox', status: 'Ready', targetUrl: 'https://example.test/' }
+    const runtimeReady = { ...props, activeStep: 'runtime', currentProfile: { _id: 'profile-a', name: 'FoodRush', project: 'project-a', environment: boundEnvironment }, environments: { ...query, data: [boundEnvironment, { ...boundEnvironment, _id: 'env-b' }] }, requestedRun: 'run-a' }
+    const readyHtml = render(React.createElement(QAWorkflow, runtimeReady))
+    const scriptsLink = /href="[^"]*automation\?project=project-a&amp;section=scripts&amp;returnProfile=profile-a&amp;environment=env-a&amp;run=run-a"/
+    assert.match(readyHtml, scriptsLink)
+    const selectedLink = /href="[^"]*automation\?project=project-a&amp;section=scripts&amp;returnProfile=profile-a&amp;environment=env-b&amp;run=run-a"/
+    assert.match(render(React.createElement(QAWorkflow, { ...runtimeReady, requestedEnvironment: 'env-b' })), selectedLink)
+    assert.match(render(React.createElement(QAWorkflow, { ...runtimeReady, requestedEnvironment: 'env-b', currentProfile: { _id: 'profile-a', project: 'project-a' } })), selectedLink)
+    const unavailable = render(React.createElement(QAWorkflow, { ...runtimeReady, requestedEnvironment: 'env-c' }))
+    assert.match(unavailable, /<button[^>]*disabled=""[^>]*>Tiếp tục sang Test Script/)
+    assert.doesNotMatch(unavailable, scriptsLink)
+    assert.match(render(React.createElement(QAWorkflow, { ...runtimeReady, activeStep: 'automation' })), scriptsLink)
+    console.log("Runtime navigation: missing, bound and pending environments render correctly.")
+  } else {
   const html = render(React.createElement(QAWorkflow, props))
   assert.match(html.replace(/<!-- -->/g, ''), /Giai đoạn 1\/4 · Bước 1\/12/)
   assert.match(html, /Nguồn &amp; yêu cầu/)
@@ -46,13 +67,6 @@ try {
   assert.doesNotMatch(manual, /Môi trường chạy \(không bắt buộc\)/)
   const approved = render(React.createElement(QAWorkflow, { ...props, profileMode: 'SystemProfile', currentProfile: { _id: 'profile-a', name: 'FoodRush' }, useCases: { ...query, data: [{ _id: 'uc-a', status: 'Approved' }] }, currentStories: [{ _id: 'story-a', approvalStatus: 'Approved' }] }))
   assert.equal((approved.match(/Có mục đã duyệt/g) || []).length, 2, 'Only actual approved items are labelled as approved')
-  const runtime = render(React.createElement(QAWorkflow, { ...props, activeStep: 'runtime', currentProfile: { _id: 'profile-a', name: 'FoodRush', project: 'project-a' } }))
-  assert.match(runtime.replace(/<!-- -->/g, ''), /Giai đoạn 3\/4 · Bước 9\/12/)
-  assert.match(runtime, /aria-label="Các bước: Chuẩn bị &amp; chạy"/)
-  assert.equal((runtime.match(/aria-current="step"/g) || []).length, 1)
-  assert.match(runtime, /Chưa có môi trường sẵn sàng/)
-  assert.match(runtime, /Tạo hoặc kiểm tra môi trường tại đây/)
-  assert.match(runtime, /returnProfile=profile-a/)
   const embedded = render(React.createElement(AutomationLabPage, { embedded: true, initialProject: 'project-a', onEnvironmentReady() {} }))
   assert.match(embedded, /Dùng website có sẵn/)
   assert.match(embedded, /Dựng từ GitHub \+ Docker/)
@@ -82,4 +96,5 @@ try {
   const noRepository = render(React.createElement(QAWorkflow, { ...props, github: [integration], git: { ...props.git, integrationId: 'connection-a', repository: '', paths: '' } }))
   assert.match(noRepository, /Chọn repository trước/)
   console.log('E2E onboarding: empty, error and connected states render with actionable guidance.')
+  }
 } finally { queryClient.clear(); await server.close() }

@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { automationLabApi, bugApi, executionApi } from "@/api/client";
-import { Badge, Button, Card, Input, Select, Textarea } from "@/components/ui";
+import { Badge, Button, Input, Select, Textarea } from "@/components/ui";
 import RemoteManualBrowser from "./RemoteManualBrowser";
 import AutomationLiveView from "./AutomationLiveView";
 import { groupScriptRevisions, scriptMatchesCase, scriptMatchesEnvironment } from "@/features/automation/scriptSelection";
@@ -29,8 +29,6 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
     if (automationWindowRef.current && !automationWindowRef.current.closed) automationWindowRef.current.close();
   }, []);
   const [script, setScript] = useState("");
-  const [dataset, setDataset] = useState("");
-  const [fixture, setFixture] = useState("");
   const [verdict, setVerdict] = useState("");
   const [durationEdit, setDuration] = useState(null);
   const [files, setFiles] = useState([]);
@@ -56,10 +54,7 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
   const planReady = run.testPlan.kind !== "ExecutionPlan" || run.testPlan.approvalStatus === "Approved";
   const params = new URLSearchParams({ project, run: run._id, testCase: testCase?._id || "" });
   if (profile) params.set("profile", profile);
-  const datasets = useQuery({ queryKey: ["ops-data", project], queryFn: () => automationLabApi.datasets(project), enabled: mode === "Automation" });
-  const fixtures = useQuery({ queryKey: ["ops-fixtures", project], queryFn: () => automationLabApi.fixtures(project), enabled: mode === "Automation" });
-  const readyFixtures = (fixtures.data || []).filter((item) => (item.environment?._id || item.environment) === execution.environmentId);
-  const preflight = useQuery({ queryKey: ['automation-preflight', execution._id, selectedScript, dataset, fixture, runner?.status, runner?.attempt], queryFn: () => executionApi.automationPreflight(execution._id, { scriptId: selectedScript || undefined, dataset: dataset || undefined, fixture: fixture || undefined }), enabled: mode === 'Automation', refetchOnWindowFocus: true });
+  const preflight = useQuery({ queryKey: ['automation-preflight', execution._id, selectedScript, runner?.status, runner?.attempt], queryFn: () => executionApi.automationPreflight(execution._id, { scriptId: selectedScript || undefined }), enabled: mode === 'Automation', refetchOnWindowFocus: true });
 
   const save = useMutation({
     mutationFn: () => executionApi.recordExecution(execution._id, { result: verdict || execution.result, actualResult: note.trim(), duration: Number(duration), stepResults }),
@@ -72,7 +67,7 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
     onError: (error) => toast.error(error.message),
   });
   const start = useMutation({
-    mutationFn: () => executionApi.executeScript(execution._id, { scriptId: selectedScript, dataset: dataset || undefined, fixture: readyFixtures.some((item) => item._id === fixture) ? fixture : undefined }),
+    mutationFn: () => executionApi.executeScript(execution._id, { scriptId: selectedScript }),
     onSuccess: () => { if (!automationWindowRef.current || automationWindowRef.current.closed) setAutomationOpen(true); preflight.refetch(); refresh(); toast.success("Đã xếp hàng script được duyệt"); },
     onError: (error) => toast.error(error.message),
   });
@@ -119,19 +114,20 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
   }
 
   const card = (
-    <Card className="space-y-4 p-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <h4 className="font-semibold">{testCase?.title || "Test Case"}</h4>
-        {testCase?._id && <span className="text-xs text-slate-500">TC-{testCase._id.slice(-6).toUpperCase()}</span>}
-        <Badge>{execution.result}</Badge><Badge>{qaConfirmed ? `QA: ${execution.qaVerdict}` : "Chờ xác nhận QA"}</Badge>
-      </div>
-      <div className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${mode === 'Automation' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'}`}>{mode} Run</div>
+    <section className="space-y-6 px-4 py-5 sm:px-6">
+      <header className="flex flex-col gap-3 border-b-2 border-violet-100 pb-4 dark:border-violet-900 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <p className="text-sm font-medium text-violet-700 dark:text-violet-300">{testCase?._id ? `TC-${testCase._id.slice(-6).toUpperCase()}` : "Test Case"} · {mode}</p>
+          <h4 className="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{testCase?.title || "Test Case"}</h4>
+        </div>
+        <div className="flex flex-wrap gap-2"><Badge className={execution.result === "Passed" ? "bg-emerald-200 text-emerald-900" : execution.result === "Failed" ? "bg-rose-200 text-rose-900" : "bg-sky-200 text-sky-900"}>{execution.result === "NotRun" ? "Chưa chạy" : execution.result}</Badge><Badge className={qaConfirmed ? "bg-violet-200 text-violet-900" : "bg-amber-200 text-amber-900"}>{qaConfirmed ? `QA: ${execution.qaVerdict}` : "Chờ xác nhận QA"}</Badge></div>
+      </header>
       {mode === "Manual" ? (
         <div className="space-y-2">
           {!reviewOnly && (execution.runtimeUrl ? <Button variant="outline" disabled={!planReady} onClick={() => setManualOpen(true)}>{manualOpen ? 'Đang thực thi Manual' : 'Bắt đầu Manual Test'}</Button> : <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950/20"><div><p className="text-sm font-semibold text-amber-900 dark:text-amber-100">Chưa có website để chạy Manual</p><p className="mt-1 text-xs text-amber-700 dark:text-amber-300">Chọn một Test Environment Ready hoặc nhập URL ứng dụng đang chạy, rồi quay lại Test Run.</p></div>{onBindEnvironment && <Button size="sm" onClick={onBindEnvironment}>Gắn môi trường chạy</Button>}</div>)}
           {!planReady && <p className="text-sm text-amber-700">QA Manager cần duyệt Execution Plan trước khi chạy.</p>}
-          {!!Object.keys(testCase?.generatedTestData || {}).length && <details className="text-sm"><summary>Dữ liệu kiểm thử</summary><pre className="mt-2 whitespace-pre-wrap break-words rounded border p-2 text-xs">{JSON.stringify(testCase.generatedTestData, null, 2)}</pre></details>}
-          {testCase?.testSteps?.length > 0 && <div className="overflow-hidden rounded-xl border"><div className="grid grid-cols-[3rem_1fr_1fr_9rem] gap-2 bg-slate-50 p-3 text-xs font-bold dark:bg-slate-800"><span>Bước</span><span>Thao tác / Expected</span><span>Actual result</span><span>Kết quả</span></div>{testCase.testSteps.map((step, index) => { const row = stepResults[index] || {}; return <div key={index} className="grid grid-cols-[3rem_1fr_1fr_9rem] gap-2 border-t p-3 text-sm"><strong>{step.stepNumber || index + 1}</strong><div>{step.action}{step.testData && <p className="mt-1 text-xs text-slate-500">Test Data: {step.testData}</p>}<p className="mt-1 text-xs text-slate-500">Expected: {step.expectedResult}</p></div><Textarea className="min-h-20" aria-label={`Actual result bước ${index + 1}`} value={row.actualResult || ''} onChange={(event) => setStepResults((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, actualResult: event.target.value } : item))} /><Select aria-label={`Kết quả bước ${index + 1}`} value={row.status || 'NotRun'} onChange={(event) => setStepResults((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, status: event.target.value } : item))}>{['NotRun','Passed','Failed','Blocked','Skipped'].map((value) => <option key={value} value={value}>{value === 'NotRun' ? 'Chưa kiểm thử' : value}</option>)}</Select></div> })}</div>}
+          {((testCase?.testSteps || []).some((step) => step.testData) || !!Object.keys(testCase?.generatedTestData || {}).length) && <details className="border-b border-slate-200 py-2 text-sm dark:border-slate-700"><summary className="cursor-pointer font-medium text-slate-700 dark:text-slate-200">Dữ liệu kiểm thử</summary><ul className="mt-2 space-y-1 pl-4 text-xs text-slate-600 dark:text-slate-300">{(testCase.testSteps || []).filter((step) => step.testData).map((step, index) => <li key={index}>Bước {step.stepNumber} · {step.testData}</li>)}{!(testCase.testSteps || []).some((step) => step.testData) && Object.entries(testCase.generatedTestData || {}).map(([name, value]) => <li key={name}>{name} · {typeof value === 'object' ? 'Xem dữ liệu trong Test Case' : String(value ?? '')}</li>)}</ul></details>}
+          {testCase?.testSteps?.length > 0 && <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700"><div className="grid grid-cols-[2.5rem_1fr_1fr_8.5rem] gap-3 bg-slate-100 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-600 dark:bg-slate-800 dark:text-slate-300"><span>Bước</span><span>Thao tác / Expected</span><span>Actual result</span><span>Kết quả</span></div>{testCase.testSteps.map((step, index) => { const row = stepResults[index] || {}; return <div key={index} className="grid grid-cols-[2.5rem_1fr_1fr_8.5rem] gap-3 border-t border-slate-200 bg-white px-3 py-3 text-sm dark:border-slate-800 dark:bg-slate-950"><strong className="text-violet-700 dark:text-violet-300">{step.stepNumber || index + 1}</strong><div>{step.action}{step.testData && <p className="mt-1 text-xs text-slate-500">Test Data: {step.testData}</p>}<p className="mt-1 text-xs text-slate-500">Expected: {step.expectedResult}</p></div><Textarea className="min-h-16 rounded-md border-slate-300 bg-slate-50 py-2 focus:bg-white dark:bg-slate-900" aria-label={`Actual result bước ${index + 1}`} value={row.actualResult || ''} onChange={(event) => setStepResults((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, actualResult: event.target.value } : item))} /><Select className="rounded-md border-slate-300 bg-slate-50 dark:bg-slate-900" aria-label={`Kết quả bước ${index + 1}`} value={row.status || 'NotRun'} onChange={(event) => setStepResults((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, status: event.target.value } : item))}>{['NotRun','Passed','Failed','Blocked','Skipped'].map((value) => <option key={value} value={value}>{value === 'NotRun' ? 'Chưa kiểm thử' : value}</option>)}</Select></div> })}</div>}
         </div>
       ) : !reviewOnly ? (
         <div className="space-y-2">
@@ -145,8 +141,6 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
               {eligibleScripts.map((item) => <option key={item._id} value={item._id}>{item.engine} · revision {item.revision || 1} · {item.filename}</option>)}
             </Select>
           </label>
-          {!!datasets.data?.length && <label className="block"><span className="label">Dataset</span><Select value={dataset} onChange={(event) => setDataset(event.target.value)}><option value="">Không dùng dataset</option>{datasets.data.map((item) => <option key={item._id} value={item._id}>{item.name}</option>)}</Select></label>}
-          {!!readyFixtures.length && <label className="block"><span className="label">Fixture</span><Select value={fixture} onChange={(event) => setFixture(event.target.value)}><option value="">Không dùng fixture</option>{readyFixtures.map((item) => <option key={item._id} value={item._id}>{item.name}</option>)}</Select></label>}
           {!planReady && <p className="text-sm text-amber-700">QA Manager cần duyệt Execution Plan trước khi chạy.</p>}
           {!execution.environmentId && <p className="text-sm text-amber-700">Hãy gắn Test Environment Ready cho Automation.</p>}
           <Button disabled={!selectedScript || !execution.environmentId || !planReady || !preflight.data?.ready || runnerActive || start.isPending} onClick={() => { const popup = openAutomationWindow(); if (!popup) toast.error('Trình duyệt đã chặn cửa sổ Automation. Hãy cho phép pop-up cho localhost rồi thử lại.'); start.mutate(); }}>{runner ? 'Retest và mở cửa sổ browser' : 'Chạy script và mở browser'}</Button>
@@ -158,16 +152,16 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
         {runner.error && <p className="text-red-600">{runner.error}</p>}
         {evidence.map((item) => <Button key={item.url} size="sm" variant="ghost" onClick={() => download(item)}>{item.name}</Button>)}
       </div>}
-      <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3 dark:border-blue-900 dark:bg-blue-950/20"><strong className="text-sm">Evidence của lần thực thi</strong><p className="mt-1 text-xs text-slate-500">Ảnh, video, log, HAR, ZIP hoặc PDF; tối đa 5 tệp/lần và 25 MB/tệp.</p><div className="mt-2 flex flex-wrap items-center gap-2"><Input className="max-w-md" type="file" multiple accept="image/*,video/mp4,video/webm,.txt,.log,.json,.xml,.har,.zip,.pdf" onChange={(event) => setFiles(Array.from(event.target.files || []))} /><Button type="button" variant="outline" disabled={!files.length || uploadEvidence.isPending} onClick={() => uploadEvidence.mutate()}>{uploadEvidence.isPending ? 'Đang tải…' : `Tải ${files.length || ''} evidence`}</Button></div>{!!execution.evidence?.length && <div className="mt-2 flex flex-wrap gap-2">{execution.evidence.map((url) => <Button key={url} size="sm" variant="ghost" onClick={() => download({ url, name: decodeURIComponent(url.split('/').at(-1)) })}>{decodeURIComponent(url.split('/').at(-1)).replace(/^\d+-[a-z0-9]+-/, '')}</Button>)}</div>}</div>
-      <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); if ((verdict || execution.result) && (verdict || execution.result) !== 'NotRun') save.mutate(); }}>
-        <label className="block max-w-xs">
+      <details className="border-y border-slate-200 py-3 dark:border-slate-700"><summary className="cursor-pointer text-sm font-semibold text-slate-700 dark:text-slate-200">Evidence {execution.evidence?.length ? `· ${execution.evidence.length} tệp` : "· chưa có tệp"}</summary><p className="mt-2 text-xs text-slate-500">Ảnh, video, log, HAR, ZIP hoặc PDF; tối đa 5 tệp/lần và 25 MB/tệp.</p><div className="mt-3 flex flex-wrap items-center gap-2"><Input className="max-w-md border-slate-200 bg-slate-50 dark:bg-slate-900" type="file" multiple accept="image/*,video/mp4,video/webm,.txt,.log,.json,.xml,.har,.zip,.pdf" onChange={(event) => setFiles(Array.from(event.target.files || []))} /><Button type="button" variant="outline" disabled={!files.length || uploadEvidence.isPending} onClick={() => uploadEvidence.mutate()}>{uploadEvidence.isPending ? 'Đang tải…' : `Tải ${files.length || ''} evidence`}</Button></div>{!!execution.evidence?.length && <div className="mt-2 flex flex-wrap gap-2">{execution.evidence.map((url) => <Button key={url} size="sm" variant="ghost" onClick={() => download({ url, name: decodeURIComponent(url.split('/').at(-1)) })}>{decodeURIComponent(url.split('/').at(-1)).replace(/^\d+-[a-z0-9]+-/, '')}</Button>)}</div>}</details>
+      <form className="grid gap-3 rounded-lg border border-violet-100 bg-violet-50/80 p-4 dark:border-violet-900 dark:bg-violet-950/20 md:grid-cols-[12rem_12rem_minmax(0,1fr)_auto] md:items-end" onSubmit={(event) => { event.preventDefault(); if ((verdict || execution.result) && (verdict || execution.result) !== 'NotRun') save.mutate(); }}>
+        <label className="block">
           <span className="label">Kết luận QA</span>
-          <Select value={verdict || execution.result || ""} onChange={(event) => setVerdict(event.target.value)}>
+          <Select className="border-slate-200 bg-slate-50 dark:bg-slate-900" value={verdict || execution.result || ""} onChange={(event) => setVerdict(event.target.value)}>
             <option value="NotRun">Chưa chạy</option><option value="Passed">Pass</option><option value="Failed">Fail</option><option value="Blocked">Blocked</option><option value="Skipped">Skipped</option>
           </Select>
         </label>
-        <label className="block max-w-xs"><span className="label">Thời gian thực hiện (phút)</span><Input aria-label="Thời gian thực hiện (phút)" type="number" min="0" step="0.001" value={duration} onChange={(event) => setDuration(event.target.value)} /></label>
-        <Textarea aria-label="Ghi chú kết quả" placeholder="Ghi chú kết quả" value={note} onChange={(event) => setNote(event.target.value)} />
+        <label className="block"><span className="label">Thời gian (phút)</span><Input className="border-slate-200 bg-slate-50 dark:bg-slate-900" aria-label="Thời gian thực hiện (phút)" type="number" min="0" step="0.001" value={duration} onChange={(event) => setDuration(event.target.value)} /></label>
+        <Textarea className="min-h-10 bg-slate-50 py-2 dark:bg-slate-900" aria-label="Ghi chú kết quả" placeholder="Ghi chú kết quả" value={note} onChange={(event) => setNote(event.target.value)} />
         <Button type="submit" disabled={runnerActive || !(verdict || execution.result) || (verdict || execution.result) === 'NotRun' || save.isPending}>Lưu kết quả QA</Button>
       </form>
       <ExecutionTriage execution={execution} refresh={refresh} qaConfirmed={qaConfirmed} />
@@ -184,7 +178,7 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
           <Button type="button" variant="ghost" onClick={() => setShowBug(false)}>Hủy</Button>
         </div>
       </form>}
-    </Card>
+    </section>
   );
   const detachedAutomation = automationWindow && !automationWindow.closed ? createPortal(<div className="flex h-screen min-h-0 flex-col bg-slate-950"><header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-700 bg-slate-900 px-4 py-3 text-white"><div><h1 className="font-bold">Automation Browser · {testCase?.title}</h1><p className="mt-0.5 text-xs text-slate-300">Cửa sổ theo dõi Chromium do Playwright điều khiển theo thời gian thực.</p></div><Button variant="outline" onClick={() => automationWindow.close()}>Đóng cửa sổ</Button></header><div className="min-h-0 flex-1"><AutomationLiveView executionId={execution._id} runner={runner} history={preflight.data?.history || []} /></div></div>, automationWindow.document.body) : null;
   if (automationOpen) return <>{createPortal(<div role="dialog" aria-modal="true" aria-label="Không gian thực thi Automation" className="fixed inset-0 z-[100] flex flex-col bg-white dark:bg-slate-950"><header className="flex items-center justify-between gap-3 border-b p-3"><div><h2 className="font-semibold">Automation Test · {testCase?.title}</h2><p className="text-xs text-slate-500">Runner điều khiển trình duyệt; QA theo dõi kết quả, assertions và evidence.</p></div><Button variant="outline" onClick={() => setAutomationOpen(false)}>Quay lại Test Run</Button></header><div className="flex min-h-0 flex-1 flex-col md:flex-row"><div className="overflow-auto md:w-2/5">{card}</div><div className="min-h-80 min-w-0 flex-1"><AutomationLiveView executionId={execution._id} runner={runner} history={preflight.data?.history || []} /></div></div></div>, document.body)}{detachedAutomation}</>;
@@ -197,6 +191,9 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
 
 export default function TestRunExecutionPanel({ runId, project, profile, onBindEnvironment, reviewOnly = false }) {
   const client = useQueryClient();
+  const [selectedExecutionId, setSelectedExecutionId] = useState("");
+  const [search, setSearch] = useState("");
+  const [resultFilter, setResultFilter] = useState("All");
   const run = useQuery({
     queryKey: ["test-run-detail", runId],
     queryFn: () => executionApi.run(runId),
@@ -206,8 +203,99 @@ export default function TestRunExecutionPanel({ runId, project, profile, onBindE
     client.invalidateQueries({ queryKey: ["test-run-detail", runId] });
     client.invalidateQueries({ queryKey: ["e2e-runs", project] });
   };
+  useEffect(() => {
+    const executions = run.data?.executions || [];
+    if (!executions.length) return;
+    if (!executions.some((item) => item._id === selectedExecutionId)) {
+      setSelectedExecutionId(executions[0]._id);
+    }
+  }, [run.data?.executions, selectedExecutionId]);
   if (run.isPending) return <p className="mt-4 text-sm">Đang tải Test Run…</p>;
   if (run.isError) return <p className="mt-4 text-sm text-red-600">{run.error.message}</p>;
   if (!run.data.executions.length) return <p className="mt-4 text-sm">Test Run chưa có Test Case.</p>;
-  return <div className="mt-4 space-y-3">{!reviewOnly && <Button asChild variant="outline"><Link to={`/results?project=${project}&run=${runId}`}>Kết quả & Triage →</Link></Button>}{run.data.executions.map((execution) => <ExecutionCase key={execution._id} execution={execution} scripts={run.data.scripts} jobs={run.data.automationJobs} project={project} profile={profile} run={run.data.run} refresh={refresh} onBindEnvironment={onBindEnvironment} reviewOnly={reviewOnly} />)}</div>;
+  const executions = run.data.executions;
+  const selectedExecution = executions.find((item) => item._id === selectedExecutionId) || executions[0];
+  const normalizedSearch = search.trim().toLowerCase();
+  const visibleExecutions = executions.filter((item) => {
+    const testCase = item.testCase || {};
+    const haystack = `${testCase.title || ""} ${testCase._id || ""}`.toLowerCase();
+    return (!normalizedSearch || haystack.includes(normalizedSearch)) && (resultFilter === "All" || item.result === resultFilter);
+  });
+  const completedCount = executions.filter((item) => item.result && item.result !== "NotRun").length;
+  const statusClass = {
+    Passed: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200",
+    Failed: "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200",
+    Blocked: "bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200",
+    Skipped: "bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200",
+    NotRun: "bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-200",
+  };
+
+  return (
+    <section className="mt-4 overflow-hidden rounded-xl border border-slate-300 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-950">
+      <header className="flex flex-col gap-3 border-b border-violet-100 bg-violet-50/80 px-5 py-4 dark:border-violet-900 dark:bg-violet-950/30 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="text-sm font-semibold text-slate-900 dark:text-white">Không gian thực thi</p>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{completedCount}/{executions.length} Test Case đã có kết quả · Chọn một case để thao tác</p>
+        </div>
+        {!reviewOnly && <Button asChild variant="ghost"><Link to={`/results?project=${project}&run=${runId}`}>Kết quả & Triage</Link></Button>}
+      </header>
+
+      <div className="grid min-h-[36rem] lg:max-h-[calc(100vh-11rem)] lg:grid-cols-[18rem_minmax(0,1fr)]">
+        <aside className="flex min-h-0 flex-col border-b border-slate-300 bg-slate-100 dark:border-slate-700 dark:bg-slate-900 lg:border-b-0 lg:border-r">
+          <div className="space-y-3 border-b border-slate-300 bg-slate-200/70 p-3 dark:border-slate-700 dark:bg-slate-800/80">
+            <Input aria-label="Tìm Test Case" placeholder="Tìm theo tên hoặc mã case" value={search} onChange={(event) => setSearch(event.target.value)} />
+            <Select aria-label="Lọc theo kết quả" value={resultFilter} onChange={(event) => setResultFilter(event.target.value)}>
+              <option value="All">Tất cả kết quả</option>
+              <option value="NotRun">Chưa chạy</option>
+              <option value="Passed">Passed</option>
+              <option value="Failed">Failed</option>
+              <option value="Blocked">Blocked</option>
+              <option value="Skipped">Skipped</option>
+            </Select>
+          </div>
+          <div className="max-h-72 flex-1 overflow-y-auto p-2 lg:max-h-none">
+            {visibleExecutions.map((execution) => {
+              const active = execution._id === selectedExecution._id;
+              const testCase = execution.testCase || {};
+              const result = execution.result || "NotRun";
+              return (
+                <button
+                  key={execution._id}
+                  type="button"
+                  aria-current={active ? "true" : undefined}
+                  onClick={() => setSelectedExecutionId(execution._id)}
+                  className={`mb-1 w-full border-l-4 px-3 py-3 text-left transition ${active ? "border-violet-600 bg-white text-slate-950 shadow-sm dark:bg-slate-800 dark:text-white" : "border-transparent text-slate-800 hover:bg-slate-200 dark:text-slate-100 dark:hover:bg-slate-800"}`}
+                >
+                  <span className="flex items-start justify-between gap-2">
+                    <span className="min-w-0">
+                      <span className={`block text-xs font-semibold ${active ? "text-violet-700 dark:text-violet-300" : "text-slate-500 dark:text-slate-400"}`}>TC-{String(testCase._id || execution._id).slice(-6).toUpperCase()}</span>
+                      <span className="mt-1 block line-clamp-2 text-sm font-semibold leading-5">{testCase.title || "Test Case"}</span>
+                    </span>
+                    <span className={`shrink-0 rounded-full px-2 py-1 text-xs font-semibold ${statusClass[result] || statusClass.NotRun}`}>{result === "NotRun" ? "Chưa chạy" : result}</span>
+                  </span>
+                  <span className="mt-2 block text-xs text-slate-500 dark:text-slate-400">{testCase.testSteps?.length || 0} bước · {execution.executionMode || run.data.run.executionMode || "Manual"}</span>
+                </button>
+              );
+            })}
+            {!visibleExecutions.length && <p className="px-3 py-6 text-center text-sm text-slate-500">Không tìm thấy Test Case phù hợp.</p>}
+          </div>
+        </aside>
+
+        <main className="min-h-0 overflow-y-auto bg-white dark:bg-slate-950">
+          <ExecutionCase
+            key={selectedExecution._id}
+            execution={selectedExecution}
+            scripts={run.data.scripts}
+            jobs={run.data.automationJobs}
+            project={project}
+            profile={profile}
+            run={run.data.run}
+            refresh={refresh}
+            onBindEnvironment={onBindEnvironment}
+            reviewOnly={reviewOnly}
+          />
+        </main>
+      </div>
+    </section>
+  );
 }

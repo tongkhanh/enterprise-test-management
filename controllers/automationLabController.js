@@ -1,4 +1,4 @@
-const { AutomationScript, TestEnvironment, Project, TestCase, IntegrationConnection } = require('../models');
+const { AutomationScript, TestEnvironment, Project, TestCase, TestSuite, IntegrationConnection, EnvironmentSecret } = require('../models');
 const { AppError, send } = require('../utils/http');
 const { generateScript, validateScript, validateScenarioCode, resolveAuthoredSteps, hashCode, isScriptCurrent, options: automationEngines } = require('../services/automationScriptService');
 const { dockerStatus, githubRequest, enqueueProvision, stopEnvironment } = require('../services/environmentService');
@@ -80,7 +80,7 @@ const createScript = async (req, res) => {
   const testCase = await TestCase.findById(req.body.testCase).populate('testSuite', 'project');
   if (!testCase) throw new AppError('Test Case không tồn tại.', 404);
   await access(req, testCase.testSuite.project);
-  const script = await generateScript({ testCaseId: req.body.testCase, engine: req.body.engine, environmentId: req.body.environment, userId: req.user._id, preparation: req.body.environment ? (req.body.preparation || {}) : undefined });
+  const script = await generateScript({ testCaseId: req.body.testCase, engine: req.body.engine, environmentId: req.body.environment, userId: req.user._id, preparation: req.body.environment ? { ...req.body.preparation, inputMode: 'confirmed' } : undefined });
   send(res, script, 201);
 };
 const downloadScript = async (req, res) => {
@@ -117,10 +117,10 @@ const setScriptArchive = async (req, res, archived) => {
 const archiveScript = async (req, res) => setScriptArchive(req, res, true);
 const restoreScript = async (req, res) => setScriptArchive(req, res, false);
 
-const uniqueIds = (value, field) => {
+const uniqueIds = (value, field, limit = 50) => {
   if (!Array.isArray(value) || !value.length) throw new AppError(`${field} phải là danh sách không rỗng.`, 400);
   const ids = [...new Set(value.map(String).filter(Boolean))];
-  if (ids.length > 50) throw new AppError(`Mỗi lần chỉ xử lý tối đa 50 ${field}.`, 400);
+  if (ids.length > limit) throw new AppError(`Mỗi lần chỉ xử lý tối đa ${limit} ${field}.`, 400);
   return ids;
 };
 const summarize = (items) => ({ total: items.length, succeeded: items.filter((item) => item.ok).length, failed: items.filter((item) => !item.ok).length });
@@ -132,6 +132,65 @@ const runBulk = async (ids, worker, key) => {
   }
   return { summary: summarize(results), items: results };
 };
+async function suiteInputs(req, suiteId, environmentId) {
+  const { SuiteInput } = require('../services/automationInputService');
+  if (!suiteId || !environmentId) throw new AppError('Chọn Test Suite và môi trường.', 422);
+  const suite = await TestSuite.findById(suiteId);
+  if (!suite) throw new AppError('Test Suite không tồn tại.', 404);
+  await access(req, suite.project);
+  if (!await TestEnvironment.exists({ _id: environmentId, project: suite.project })) throw new AppError('Môi trường không thuộc Project của Suite.', 422);
+  return { SuiteInput, key: { suite: suite._id, environment: environmentId } };
+}
+
+const getSuiteInputs = async (req, res) => {
+  const { SuiteInput, key } = await suiteInputs(req, req.params.suite, req.query.environment);
+  const saved = await SuiteInput.findOne(key).lean();
+  send(res, { shared: saved?.fields || [], cases: saved?.caseFields || {} });
+};
+const saveSuiteInputs = async (req, res) => {
+  const { SuiteInput, key } = await suiteInputs(req, req.params.suite, req.body.environment);
+  const fields = require('../services/automationInputService').normalizeInputs(req.body.fields);
+  await SuiteInput.updateOne(key, { $set: { fields } }, { upsert: true });
+  send(res, fields);
+};
+
+const saveCaseInputs = async (req, res) => {
+  const { SuiteInput, key } = await suiteInputs(req, req.params.suite, req.body.environment);
+  const caseId = req.params.testCase;
+  if (!await TestCase.exists({ _id: caseId, testSuite: key.suite })) throw new AppError('Test Case không thuộc Suite.', 422);
+  const fields = require('../services/automationInputService').normalizeInputs(req.body.fields);
+  await SuiteInput.updateOne(key, { $set: { ['caseFields.' + caseId]: fields } }, { upsert: true });
+  send(res, fields);
+};
+const exportSuite = async (req, res) => {
+  const ids = uniqueIds(req.body.scripts, 'revision', 500);
+  const suite = await TestSuite.findById(req.params.suite);
+  if (!suite) throw new AppError('Test Suite không tồn tại.', 404);
+  await access(req, suite.project);
+  const rows = await AutomationScript.find({ _id: { $in: ids }, project: suite.project, archivedAt: null })
+    .populate('testCase', 'testCaseId title testSuite').lean();
+  if (rows.length !== ids.length || rows.some((script) => String(script.testCase?.testSuite) !== String(suite._id))) {
+    throw new AppError('Mọi revision phải thuộc cùng Test Suite và còn hiệu lực.', 422);
+  }
+  if (new Set(rows.map((script) => String(script.testCase._id))).size !== rows.length) throw new AppError('Chọn một revision cho mỗi Test Case.', 422);
+  const archive = await require('../services/automationProjectExport').createProjectArchive({ suite, scripts: rows });
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', 'attachment; filename="automation-suite.zip"');
+  res.send(archive);
+};
+
+async function casePreparation(preparation, id, suiteId, environment) {
+  const { SuiteInput, mergeInputs } = require('../services/automationInputService');
+  const input = preparation?.cases?.[id] || {};
+  const saved = (preparation?.shared === undefined || input.inputs === undefined) ? await SuiteInput.findOne({ suite: suiteId, environment }).lean() : null;
+  const shared = preparation?.shared ?? saved?.fields;
+  return {
+    ...input, systemProfile: preparation?.systemProfile, inputMode: 'confirmed',
+    inputs: mergeInputs(shared, input.inputs ?? saved?.caseFields?.[id]),
+    extraRoles: (Array.isArray(input.steps) ? input.steps : []).filter((step) => step?.action === 'session').map((step) => step.value),
+  };
+}
+
 const bulkGenerate = async (req, res) => {
   if (!req.body.environment) throw new AppError('Hãy chọn Environment Ready dùng để phân tích giao diện.', 400);
   const ids = uniqueIds(req.body.testCases, 'Test Case');
@@ -142,7 +201,7 @@ const bulkGenerate = async (req, res) => {
     if (!testCase.testSuite?.project) throw new AppError('Test Case chưa thuộc Test Suite hợp lệ.', 409);
     await access(req, testCase.testSuite.project);
     if (req.body.project && String(testCase.testSuite.project) !== String(req.body.project)) throw new AppError('Test Case không thuộc Project đang chọn.', 400);
-    const preparation = { ...req.body.preparation?.cases?.[id], systemProfile: req.body.preparation?.systemProfile };
+    const preparation = await casePreparation(req.body.preparation, id, testCase.testSuite._id, req.body.environment);
     return generateScript({ testCaseId: id, engine, environmentId: req.body.environment, userId: req.user._id, preparation });
   }, 'testCase');
   send(res, result, result.summary.failed ? 207 : 201);
@@ -155,20 +214,38 @@ const checkInputs = async (req, res) => {
   const env = await TestEnvironment.findOne({ _id: environment, project });
   if (require('../services/foodRushDashboardScript').isOriginalFoodRushUrl(env?.targetUrl)) throw new AppError('Chọn FoodRush Sandbox để kiểm thử.', 422);
   const ids = uniqueIds(req.body.testCases, 'Test Case');
+  if (req.body.observe === true && ids.length !== 1) throw new AppError('Chọn một Test Case để quan sát giao diện.', 422);
   const verified = new Map();
+  let environmentSecrets;
   send(res, await runBulk(ids, async (id) => {
     const testCase = await TestCase.findById(id).populate('testSuite', 'project');
     if (String(testCase?.testSuite?.project) !== String(project) || !['Approved', 'Active'].includes(testCase.status)) {
       throw new AppError('Test Case chưa được duyệt hoặc chưa thuộc Project.', 422);
     }
-    const input = { ...preparation.cases?.[id], systemProfile: preparation.systemProfile };
+    const input = await casePreparation(preparation, id, testCase.testSuite._id, environment);
     const resolved = await resolvePreparation({ environment: env, input, engine, testCase, project });
-    resolveAuthoredSteps(input.steps, testCase, resolved.entryPath);
-    const key = JSON.stringify([resolved.systemProfile, resolved.role, resolved.entryPath]);
+    if (req.body.observe === true) {
+      return require('../services/automationObservationService').observePreparation(env, resolved, input.steps || []);
+    }
+    const commands = resolveAuthoredSteps(input.steps, { ...testCase.toObject(), preparation: resolved }, resolved.entryPath);
+    const missing = new Set(resolved.inputs.filter((field) => field.state === 'missing').map((field) => field.name));
+    const available = new Set(resolved.inputs.filter((field) => !['missing', 'skip'].includes(field.state)).map((field) => field.name));
+    for (const [index, command] of (commands || []).entries()) {
+      if (!['fill', 'select'].includes(command.automationAction) || !command.value.startsWith('$')) continue;
+      const reference = command.value.slice(1);
+      if (reference.startsWith('secret:')) {
+        environmentSecrets ||= EnvironmentSecret.find({ environment: env._id }).distinct('name').exec();
+        if (!(await environmentSecrets).includes(reference.slice(7))) missing.add(reference);
+      } else if (!available.has(reference)) {
+        missing.add(reference.startsWith('REQUIRED_INPUT_') ? 'dữ liệu cho lệnh ' + (index + 1) : reference);
+      }
+    }
+    if (missing.size) throw new AppError('Chưa cung cấp: ' + [...missing].join(', '), 422);
+    const key = JSON.stringify([resolved.systemProfile, resolved.role, resolved.entryPath, resolved.setup?.selector, resolved.setup?.expected]);
     if (!verified.has(key)) {
       verified.set(key, (async () => {
         const login = await require('../services/automationPreparationService').loginConfiguration(env._id, resolved.loginProfile);
-        await require('../services/webAnalyzerService').analyzeWebPage({ targetUrl: resolved.entryPath, login, sessionOnly: true });
+        await require('../services/webAnalyzerService').analyzeWebPage({ targetUrl: resolved.entryPath, login, sessionOnly: true, verification: resolved.setup });
       })());
     }
     await verified.get(key);
@@ -355,4 +432,4 @@ const pulls = async (req, res) => { await githubAccess(req); send(res, (await gi
 const runtimeFiles = async (req, res) => { await githubAccess(req); send(res, await findRuntimeFiles(req.params.integrationId, req.params.owner, req.params.repo, req.query.ref || 'HEAD')); };
 const sourceFiles = async (req, res) => { await githubAccess(req); const system = req.query.purpose === 'system'; send(res, await listRepositoryFiles({ integrationId: req.params.integrationId, owner: req.params.owner, repo: req.params.repo, ref: req.query.ref || 'HEAD', purpose: system ? 'system' : 'requirements', includeMetadata: system })); };
 
-module.exports = { preparationProfiles, createPreparationProfile, checkInputs, configureLogin, checkLogin, inspectLogin, listScripts, createScript, bulkGenerate, downloadScript, validate, bulkValidate, reviewScript, bulkReview, archiveScript, restoreScript, listEnvironments, createEnvironment, updateEnvironment, provisionEnvironment, stop, status, repos, branches, commits, pulls, runtimeFiles, sourceFiles };
+module.exports = { exportSuite, getSuiteInputs, saveSuiteInputs, saveCaseInputs, preparationProfiles, createPreparationProfile, checkInputs, configureLogin, checkLogin, inspectLogin, listScripts, createScript, bulkGenerate, downloadScript, validate, bulkValidate, reviewScript, bulkReview, archiveScript, restoreScript, listEnvironments, createEnvironment, updateEnvironment, provisionEnvironment, stop, status, repos, branches, commits, pulls, runtimeFiles, sourceFiles };
