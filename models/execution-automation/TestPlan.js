@@ -12,6 +12,32 @@
 const mongoose = require('mongoose');
 const { Schema } = mongoose;
 
+const generationSourceSchema = new Schema({
+  key: String,
+  id: String,
+  type: String,
+  title: String,
+  code: String,
+  group: String,
+  version: String,
+  updatedAt: Date,
+  itemId: String,
+  reason: String,
+}, { _id: false, id: false });
+
+const generationReportSchema = new Schema({
+  sources: [generationSourceSchema],
+  groups: [{ _id: false, name: String, count: Number }],
+  gaps: [{ _id: false, key: String, label: String, reason: String, decision: String, resolution: String }],
+  conflicts: [{
+    _id: false, description: String, severity: String, sourceKeys: [String], decision: String, resolution: String,
+    selectedSourceKey: String, reviewNote: String,
+    evidence: [{ _id: false, sourceKey: String, quote: String }],
+  }],
+  fieldOrigins: { project: [String], sources: [String], proposed: [String] },
+  aiUnavailable: Boolean,
+}, { _id: false });
+
 const testPlanSchema = new Schema(
   {
     name: {
@@ -72,6 +98,7 @@ const testPlanSchema = new Schema(
     requirements: [{ type: Schema.Types.ObjectId, ref: 'Requirement' }],
     userStories: [{ type: Schema.Types.ObjectId, ref: 'UserStory' }],
     useCases: [{ type: Schema.Types.ObjectId, ref: 'UseCase' }],
+    generationReport: { type: generationReportSchema, default: undefined },
     objectives: { type: [String], default: [] },
     testStrategy: { type: String, default: '' },
     testData: { type: String, default: '' },

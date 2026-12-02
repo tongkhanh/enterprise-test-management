@@ -1,10 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { groupScriptRevisions, scriptMatchesCase, scriptMatchesEnvironment } from '../../frontend/src/features/automation/scriptSelection.js'
+import { effectiveScriptSuite, groupScriptRevisions, scriptMatchesCase, scriptMatchesEnvironment } from '../../frontend/src/features/automation/scriptSelection.js'
 
 const require = createRequire(import.meta.url)
 const { deriveExecutionReadiness } = require('../../services/executionModeService.js')
+
+test('a sole suite is selected automatically and a choice is required among multiple suites', () => {
+  const first = ['suite-1', 'Test Cases']
+  const second = ['suite-2', 'Regression']
+  assert.equal(effectiveScriptSuite([], 'suite-1'), '')
+  assert.equal(effectiveScriptSuite([first], ''), 'suite-1')
+  assert.equal(effectiveScriptSuite([second], 'suite-1'), 'suite-2')
+  assert.equal(effectiveScriptSuite([first, second], ''), '')
+  assert.equal(effectiveScriptSuite([first, second], 'suite-2'), 'suite-2')
+  assert.equal(effectiveScriptSuite([first, second], 'other-project'), '')
+})
 
 test('new draft does not hide the approved revision for the same case and engine', () => {
   const testCase = { _id: 'case-1', status: 'Approved', updatedAt: '2026-11-25T00:00:00.000Z', e2e: { systemProfile: 'profile-1' } }

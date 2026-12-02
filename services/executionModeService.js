@@ -7,6 +7,9 @@ const AUTOMATION_STATES = Object.freeze({
 });
 
 const newestFirst = (left, right) => (right.revision || 1) - (left.revision || 1) || new Date(right.createdAt || 0) - new Date(left.createdAt || 0);
+const scriptFitsEnvironment = (script, environment) =>
+  (!script.runtimeUrl || script.runtimeUrl === environment.targetUrl)
+  && (!script.preparation || String(script.generationEnvironment) === String(environment._id));
 
 const deriveExecutionReadiness = (testCase, scripts = []) => {
   const profile = testCase?.executionProfile || {};
@@ -79,4 +82,4 @@ const assignExecutionModes = ({ items, executionMode = 'Mixed', caseModes = [] }
   return { requestedMode, groups, blocked };
 };
 
-module.exports = { AUTOMATION_STATES, deriveExecutionReadiness, assignExecutionModes };
+module.exports = { AUTOMATION_STATES, deriveExecutionReadiness, assignExecutionModes, scriptFitsEnvironment };

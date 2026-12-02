@@ -1,0 +1,102 @@
+.document-workflow,
+.document-workflow-dialog {
+  --doc-surface: #f8f9fe;
+  --doc-field: #edf1f9;
+  --doc-line: #d1daeb;
+  --doc-focus: #6d4bd4;
+  --doc-title: #25204a;
+  --doc-violet: #eeebff;
+  --doc-blue: #e9f3ff;
+  --doc-green: #e7f7f0;
+  --doc-amber: #fff4d9;
+  --doc-rose: #fdf0f2;
+}
+
+.dark :is(.document-workflow, .document-workflow-dialog) {
+  --doc-surface: #181e31;
+  --doc-field: #222b42;
+  --doc-line: #3d4865;
+  --doc-focus: #c0a5ff;
+  --doc-title: #eee9ff;
+  --doc-violet: #292346;
+  --doc-blue: #192e48;
+  --doc-green: #15352f;
+  --doc-amber: #382e1d;
+  --doc-rose: #3b2430;
+}
+
+.document-workflow .document-stage.glass-card,
+.document-workflow-dialog {
+  background: var(--doc-surface);
+  border-color: var(--doc-line);
+}
+
+.document-workflow .document-stage-title,
+.document-workflow-dialog .document-stage-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 1rem 1.125rem;
+  border-radius: 0.875rem;
+  background: var(--doc-tint, var(--doc-violet));
+  color: var(--doc-title);
+}
+
+.document-stage-title h2 {
+  font-size: 1.125rem;
+  line-height: 1.5rem;
+  font-weight: 750;
+}
+
+.document-stage-title p {
+  margin-top: 0.25rem;
+}
+
+.document-workflow .document-tone-blue { --doc-tint: var(--doc-blue); }
+.document-workflow .document-tone-green { --doc-tint: var(--doc-green); }
+.document-workflow .document-tone-amber { --doc-tint: var(--doc-amber); }
+.document-workflow .document-tone-rose { --doc-tint: var(--doc-rose); }
+
+.document-workflow .document-tinted {
+  background: var(--doc-tint, var(--doc-violet));
+}
+
+.document-workflow .document-list-row:nth-child(even),
+.document-workflow .document-list > :nth-child(even) {
+  background: color-mix(in srgb, var(--doc-blue) 54%, var(--doc-surface));
+}
+
+.document-workflow .document-list-row:hover,
+.document-workflow .document-list > :hover {
+  background: var(--doc-violet);
+}
+
+:is(.document-workflow .document-form, .document-workflow-dialog)
+  :is(input:not([type]), input[type="text"], input[type="number"], input[type="date"], input[type="url"], input[type="email"], select, textarea) {
+  background-color: var(--doc-field);
+  border-color: var(--doc-line);
+}
+
+:is(.document-workflow .document-form, .document-workflow-dialog)
+  :is(input:not([type]), input[type="text"], input[type="number"], input[type="date"], input[type="url"], input[type="email"], select, textarea):focus {
+  background-color: var(--doc-surface);
+  border-color: var(--doc-focus);
+}
+
+:is(.document-workflow .document-form, .document-workflow-dialog)
+  :is(input, select, textarea)[aria-required="true"] {
+  border-inline-start: 3px solid var(--doc-focus);
+}
+
+.document-workflow .document-toolbar {
+  padding: 0.875rem;
+  border: 1px solid var(--doc-line);
+  border-radius: 0.75rem;
+  background: var(--doc-tint, var(--doc-violet));
+}
+
+@media (max-width: 639px) {
+  .document-workflow .document-stage-title {
+    flex-wrap: wrap;
+  }
+}

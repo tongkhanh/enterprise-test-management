@@ -26,4 +26,15 @@ FROM build AS playwright-runner
 ENV NODE_PATH=/app/node_modules
 CMD ["sh", "-lc", "ln -s /app/node_modules /workspace/node_modules && node /app/node_modules/@playwright/test/cli.js test \"$SCRIPT_FILE\""]
 
+FROM cypress/included:13.15.0 AS cypress-live-runner
+USER root
+RUN sed -i '/dl.google.com\/linux\/chrome\/deb/d; /packages.microsoft.com\/repos\/edge/d' /etc/apt/sources.list.d/*.list \
+    && apt-get update && apt-get install -y --no-install-recommends ffmpeg xvfb xauth \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM selenium/standalone-chrome:4.54.0-20261124 AS selenium-live-browser
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+USER seluser
+
 FROM build AS app

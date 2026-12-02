@@ -33,6 +33,8 @@ const testSuiteSchema = new Schema(
       default: 'Manual',
       index: true,
     },
+    designKey: { type: String },
+    isDesignIntake: { type: Boolean, default: false },
 
     // Thứ tự hiển thị trong cây thư mục
     order: {
@@ -82,5 +84,8 @@ const testSuiteSchema = new Schema(
 // =============================================
 testSuiteSchema.index({ project: 1, parentSuite: 1, order: 1 });
 testSuiteSchema.index({ project: 1, name: 1 });
+testSuiteSchema.index({ project: 1, systemProfile: 1, designKey: 1 }, {
+  unique: true, partialFilterExpression: { designKey: { $type: 'string' } },
+});
 
 module.exports = mongoose.model('TestSuite', testSuiteSchema);

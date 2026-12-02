@@ -41,78 +41,240 @@ const detectBusinessDocumentType = (value) => {
   }
   const storySignals = (content.match(/\bAs an?\b[\s\S]{0,300}\bI want\b[\s\S]{0,300}\bso that\b/gi) || []).length;
   if (storySignals >= 2) return { type: 'UserStory', confidence: 'High', evidence: { storySignals } };
+  const sectionCounts = {
+    UseCase: splitDetailedUseCaseSections(content).filter((section) => parseDetailedUseCaseSection(section).mainFlow.length).length,
+    UserStory: splitDetailedUserStorySections(content).filter((section) => parseDetailedUserStorySection(section).description).length,
+    Requirement: splitDetailedRequirementSections(content).filter((section) => parseDetailedRequirementSection(section).description).length,
+  };
+  const recognized = Object.entries(sectionCounts).filter(([, count]) => count > 0);
+  if (recognized.length === 1) {
+    const [type, count] = recognized[0];
+    return { type, confidence: 'High', evidence: { detailedSections: count } };
+  }
   return { type: 'Unknown', confidence: 'Low', evidence: {} };
 };
 
-// Preserve one complete detailed Use Case per AI input unit. Catalog rows are
-// ignored because they do not contain the standard specification labels.
-const splitDetailedUseCaseSections = (value) => {
-  const content = normalizeText(value);
-  const heading = /^(UC-[A-Z0-9-]*\d+)\s+([^\n]+)$/gmi;
-  const matches = [...content.matchAll(heading)];
-  const sharedSectionStart = content.search(/^5\.\s*Quy tắc[^\n]*$/mi);
-  const labels = /(?:^|\n)(?:Tác nhân|Tiền điều kiện|Luồng chính|Luồng thay thế(?: \/ lỗi)?|Luồng ngoại lệ|Hậu điều kiện|Bằng chứng mã nguồn)(?:\n|$)/gmi;
-  const sections = [];
-  for (let index = 0; index < matches.length; index += 1) {
-    const start = matches[index].index;
-    const nextHeading = matches[index + 1]?.index ?? content.length;
-    const end = sharedSectionStart > start ? Math.min(nextHeading, sharedSectionStart) : nextHeading;
-    const section = content.slice(start, end).trim();
-    const labelCount = (section.match(labels) || []).length;
-    if (labelCount >= 4) sections.push(section);
-  }
-  return sections;
+function importFieldMap(groups) {
+  return new Map(Object.entries(groups).flatMap(([key, labels]) => labels.map((label) => [label, key])));
+}
+
+const commonImportFields = {
+  inScope: ['trong phạm vi', 'in scope'],
+  outOfScope: ['ngoài phạm vi', 'ngoài phạm vi hoặc chưa có bằng chứng', 'out of scope'],
+  acceptanceCriteria: ['acceptance criteria', 'acceptance criteria có thể kiểm chứng', 'tiêu chí chấp nhận', 'tiêu chí nghiệm thu'],
+  businessRules: ['business rules', 'quy tắc nghiệp vụ', 'quy tắc nghiệp vụ và ràng buộc', 'quy tắc nghiệp vụ và điều kiện'],
+  nonFunctionalRequirements: ['yêu cầu phi chức năng', 'yêu cầu phi chức năng có bằng chứng', 'non functional requirements'],
+  risks: ['rủi ro', 'rủi ro và điểm cần xác nhận', 'gap / rủi ro', 'gap / rủi ro cần xử lý', 'gap / rủi ro và giới hạn'],
+  assumptions: ['giả định', 'giả định và điểm cần xác nhận', 'assumptions'],
+  dependencies: ['phụ thuộc', 'dependencies'],
+  priority: ['ưu tiên', 'độ ưu tiên', 'priority'],
+  testDataRequirements: ['dữ liệu kiểm thử cần có', 'dữ liệu kiểm thử', 'test data'],
+  dataRestrictions: ['dữ liệu không được sử dụng', 'hạn chế dữ liệu', 'data restrictions'],
+  sourceEvidence: ['bằng chứng mã nguồn', 'bằng chứng trong source', 'bằng chứng trong mã nguồn', 'nguồn tham chiếu', 'source evidence'],
+  traceability: ['truy vết', 'liên kết yêu cầu', 'traceability'],
 };
 
-const USE_CASE_SECTION_LABELS = new Map([
-  ['tác nhân', 'actor'],
-  ['tiền điều kiện', 'preconditions'],
-  ['luồng chính', 'mainFlow'],
-  ['luồng thay thế / lỗi', 'alternateFlows'],
-  ['luồng thay thế', 'alternateFlows'],
-  ['luồng ngoại lệ', 'exceptionFlows'],
-  ['hậu điều kiện', 'postconditions'],
-  ['bằng chứng mã nguồn', 'dependencies'],
-]);
+const requirementFields = importFieldMap({
+  ...commonImportFields,
+  description: ['mô tả', 'mô tả yêu cầu', 'description'],
+  objective: ['mục tiêu', 'mục tiêu nghiệp vụ', 'objective'],
+  actors: ['actor / stakeholder', 'tác nhân', 'actor', 'actors', 'bên liên quan'],
+  type: ['loại', 'loại yêu cầu', 'type'],
+  release: ['release', 'phiên bản phát hành'],
+  functionalGroup: ['nhóm chức năng', 'functional group'],
+  dataContext: ['dữ liệu và hạn chế dữ liệu'],
+  reviewNote: ['ghi chú rà soát', 'khuyến nghị baseline'],
+});
 
-const splitStructuredItems = (value) => normalizeText(value)
-  .split(/\s*;\s*|\n+/)
-  .map((item) => item.trim())
-  .filter(Boolean);
+const useCaseFields = importFieldMap({
+  ...commonImportFields,
+  actor: ['tác nhân', 'actor', 'tác nhân chính', 'actor chính', 'primary actor'],
+  secondaryActors: ['tác nhân phụ', 'actor phụ', 'secondary actors'],
+  scope: ['phạm vi', 'phạm vi hệ thống', 'scope'],
+  level: ['cấp mục tiêu', 'goal level', 'level'],
+  stakeholders: ['bên liên quan', 'stakeholders'],
+  summary: ['mục tiêu', 'mô tả', 'mục tiêu và mô tả', 'mô tả và mục tiêu', 'mô tả tóm tắt', 'summary'],
+  trigger: ['kích hoạt', 'điều kiện kích hoạt', 'trigger'],
+  preconditions: ['tiền điều kiện', 'điều kiện trước', 'preconditions', 'pre-condition'],
+  mainFlow: ['luồng chính', 'basic flow', 'main flow', 'main success scenario'],
+  alternateFlows: ['luồng thay thế', 'luồng thay thế / lỗi', 'alternate flow', 'alternative flow'],
+  exceptionFlows: ['luồng ngoại lệ', 'exception flow'],
+  postconditions: ['hậu điều kiện', 'bảo đảm khi thành công', 'điều kiện sau', 'postconditions'],
+  minimumGuarantees: ['bảo đảm tối thiểu', 'bảo đảm tối thiểu khi thất bại', 'minimal guarantee'],
+  specialRequirements: ['yêu cầu đặc biệt', 'special requirements'],
+  risk: ['mức rủi ro', 'risk'],
+  functionalGroup: ['nhóm chức năng', 'functional group'],
+});
 
-// Parse the deterministic table fields before asking AI to normalize prose.
-// These values are later used as lossless evidence so an omitted JSON field
-// cannot silently discard content that was explicitly present in the DOCX.
-const parseDetailedUseCaseSection = (value) => {
-  const lines = normalizeText(value).split('\n').map((line) => line.trim()).filter(Boolean);
-  const heading = lines[0]?.match(/^(UC-[A-Z0-9-]*\d+)\s+(.+)$/i);
+const storyFields = importFieldMap({
+  ...commonImportFields,
+  externalId: ['mã user story', 'story id', 'external id'],
+  description: ['nội dung user story', 'mô tả', 'description'],
+  storyPoints: ['story points', 'điểm câu chuyện'],
+  estimatedHours: ['giờ ước tính', 'estimated hours'],
+  businessValue: ['giá trị nghiệp vụ', 'business value'],
+  labels: ['tags', 'nhãn'],
+  definitionOfReady: ['definition of ready', 'điều kiện sẵn sàng'],
+  definitionOfDone: ['definition of done', 'điều kiện hoàn thành'],
+  functionalGroup: ['nhóm chức năng', 'functional group'],
+});
+
+const importHeading = {
+  Requirement: /^(?:(?:#{1,6}|\d+(?:\.\d+)+\.?)\s+)?((?:BR|FR|NFR|REQ|CR)-[A-Z0-9-]*\d+)(?:\s*[·–—:]\s*|\s+-\s+|\s+)(\S.*)$/i,
+  UseCase: /^(?:(?:#{1,6}|\d+(?:\.\d+)+\.?)\s+)?(UC-[A-Z0-9-]*\d+)(?:\s*[·–—:]\s*|\s+-\s+|\s+)(\S.*)$/i,
+  UserStory: /^(?:(?:#{1,6}|\d+(?:\.\d+)+\.?)\s+)?(US-[A-Z0-9-]*\d+)(?:\s*[·–—:]\s*|\s+-\s+|\s+)(\S.*)$/i,
+};
+const storyStatement = /^(?:As an?\b.*\bI want\b.*\bso that\b|(?:Là|Với vai trò)\s+.*tôi muốn\b)/iu;
+const sharedContextHeading = /^(?:ràng buộc dùng chung(?: và điểm cần xác nhận)?|quy tắc nghiệp vụ (?:dùng chung|chung)|shared constraints|common business rules)$/i;
+const chapterTitle = (line) => line.trim().replace(/^\d+\.?\s+/, '');
+
+function readImportSection(section, type, fieldMap) {
+  const [heading, ...lines] = normalizeText(section).split('\n').map((line) => line.trim()).filter(Boolean);
+  const [, code = '', title = ''] = heading?.match(importHeading[type]) || [];
   const fields = {};
+  const statements = [];
+  const opening = [];
   let current = '';
-  for (const line of lines.slice(1)) {
-    const key = USE_CASE_SECTION_LABELS.get(line.toLocaleLowerCase('vi'));
-    if (key) {
-      current = key;
-      if (!fields[current]) fields[current] = [];
+  for (const sourceLine of lines) {
+    if (/^--\s+\d+\s+of\s+\d+\s+--$/i.test(sourceLine)) continue;
+    if (/^FoodRush\s*[-–]\s*Đặc tả .*\s+Trang\s+\d+$/i.test(sourceLine)) continue;
+    const inlineEvidence = sourceLine.match(/^bằng chứng trong source\s+(\S.*)$/i);
+    if (inlineEvidence) {
+      current = 'sourceEvidence';
+      (fields[current] ??= []).push(inlineEvidence[1]);
       continue;
     }
-    if (current) fields[current].push(line);
+    const line = sourceLine.replace(/^(?:#{1,6}|\d+(?:\.\d+)+\.?)\s+/, '').replace(/^\*\*(.+?)\*\*/, '$1');
+    const [, label, inline] = line.match(/^([^:|：]+?)\s*[:|：]\s*(.*)$/) || [];
+    const key = fieldMap.get((label ?? line).toLocaleLowerCase('vi').trim());
+    if (key) {
+      current = key;
+      fields[key] ??= [];
+      if (inline) fields[key].push(inline);
+    } else if (type === 'UserStory' && storyStatement.test(sourceLine)) {
+      statements.push(sourceLine);
+    } else if (current) {
+      fields[current].push(sourceLine);
+    } else if (!/^(?:trường|nội dung|field|value)$/i.test(sourceLine)) {
+      opening.push(sourceLine);
+    }
   }
-  const joined = (key) => normalizeText((fields[key] || []).join('\n'));
-  return {
-    code: heading?.[1] || '',
-    name: heading?.[2] || '',
-    actor: joined('actor'),
-    preconditions: splitStructuredItems(joined('preconditions')),
-    mainFlowSource: joined('mainFlow'),
-    alternateFlows: splitStructuredItems(joined('alternateFlows')),
-    exceptionFlows: splitStructuredItems(joined('exceptionFlows')),
-    postconditions: splitStructuredItems(joined('postconditions')),
-    dependencies: splitStructuredItems(joined('dependencies')),
-  };
-};
+  return { code, title, fields, statements, opening };
+}
 
-// Keep document-level constraints (roles, state rules, exclusions and source
-// matrix) available to every AI batch without duplicating all detailed cases.
+function detailedSections(value, type, fieldMap) {
+  const lines = normalizeText(value).split('\n');
+  const detailStart = lines.findIndex((line) => /^\s*(?:\d+\.?\s+)?(?:đặc tả chi tiết|chi tiết yêu cầu|detailed specifications)\s*$/i.test(line));
+  const chapter = detailStart >= 0 ? lines[detailStart].trim().match(/^\d+/)?.[0] : null;
+  const cutoff = lines.findIndex((line, index) => index > Math.max(detailStart, 0) && (
+    sharedContextHeading.test(chapterTitle(line)) || /^(?:quy tắc và ghi chú sơ đồ|quy tắc dữ liệu và trạng thái|các giao diện và thực thể dữ liệu|phụ lục(?:\s.*)?)$/i.test(chapterTitle(line))
+  ));
+  const sections = [];
+  let current = [];
+  let group = '';
+  let currentGroup = '';
+  const finish = () => {
+    if (!current.length) return;
+    const section = current.join('\n');
+    if (!currentGroup || /^(?:nhóm chức năng|functional group)(?:\s*[:|]|\s*$)/mi.test(section)) sections.push(section);
+    else sections.push(section + '\nNhóm chức năng\n' + currentGroup);
+  };
+  for (const line of lines.slice(detailStart + 1, cutoff === -1 ? undefined : cutoff)) {
+    if (importHeading[type].test(line.trim())) {
+      finish();
+      current = [line];
+      currentGroup = group;
+    } else if (chapter && line.trim().match(/^(\d+)\.\d+\s+\S/)?.[1] === chapter) {
+      group = line.replace(/^\s*\d+\.\d+\s+/, '').trim();
+    } else if (current.length) {
+      current.push(line);
+    }
+  }
+  finish();
+  const candidates = sections.map((section) => ({ section, item: readImportSection(section, type, fieldMap) }));
+  const hasDetails = ({ item }) => Object.keys(item.fields).length >= 2 || item.statements.length > 0;
+  // An explicit detail heading distinguishes partial records from a catalog.
+  if (detailStart >= 0) return candidates.map(({ section }) => section.trim());
+  const detailed = candidates.filter(hasDetails);
+  if (!detailed.length) return [];
+  const firstDetailed = candidates.findIndex(hasDetails);
+  const detailedCodes = new Set(detailed.map(({ item }) => item.code.toUpperCase()));
+  return candidates.filter((candidate, index) => hasDetails(candidate)
+    || (index > firstDetailed && !detailedCodes.has(candidate.item.code.toUpperCase())))
+    .map(({ section }) => section.trim());
+}
+
+const splitDetailedRequirementSections = (value) => detailedSections(value, 'Requirement', requirementFields);
+const splitDetailedUseCaseSections = (value) => detailedSections(value, 'UseCase', useCaseFields);
+const splitDetailedUserStorySections = (value) => detailedSections(value, 'UserStory', storyFields);
+
+const first = (list) => list?.[0] || '';
+const joined = (list) => (list || []).join('\n');
+const flowItems = (list) => (list || []).flatMap((line) => line.split(/\s*;\s*/)).filter(Boolean);
+function criterionItems(lines = []) {
+  const criteria = [];
+  for (const line of lines) {
+    if (/^(?:When|Then|And|But|Khi|Thì|Và)(?:\s|:)/i.test(line) && criteria.length) {
+      criteria[criteria.length - 1] += '\n' + line;
+    } else {
+      criteria.push(line);
+    }
+  }
+  return criteria;
+}
+
+function parseDetailedRequirementSection(section) {
+  const { code, title, fields, opening } = readImportSection(section, 'Requirement', requirementFields);
+  const explicitType = first(fields.type).match(/^(Functional|NonFunctional|BusinessRule|Integration|ChangeRequest)\b/i)?.[1];
+  return {
+    ...fields,
+    requirementId: code,
+    title,
+    type: ['Functional', 'NonFunctional', 'BusinessRule', 'Integration', 'ChangeRequest'].find((value) => value.toLowerCase() === explicitType?.toLowerCase())
+      || (code.toUpperCase().startsWith('NFR-') ? 'NonFunctional' : 'Functional'),
+    description: joined(fields.description) || joined(opening),
+    objective: joined(fields.objective),
+    priority: first(fields.priority),
+    sourceFieldNotes: first(fields.priority) ? {} : { priority: 'Tệp nguồn chưa nêu ưu tiên.' },
+    release: first(fields.release),
+    functionalGroup: first(fields.functionalGroup),
+    acceptanceCriteria: criterionItems(fields.acceptanceCriteria),
+    testDataRequirements: [...(fields.testDataRequirements || []), ...(fields.dataContext || [])],
+    evidenceSections: [code],
+    sourceEvidence: [...(fields.sourceEvidence || []), ...(fields.traceability || [])],
+    reviewNote: joined(fields.reviewNote),
+  };
+}
+
+function parseDetailedUseCaseSection(section) {
+  const { code, title, fields } = readImportSection(section, 'UseCase', useCaseFields);
+  return {
+    ...fields,
+    code,
+    name: title,
+    actor: first(fields.actor),
+    summary: joined(fields.summary),
+    trigger: joined(fields.trigger),
+    scope: joined(fields.scope),
+    level: first(fields.level),
+    functionalGroup: first(fields.functionalGroup),
+    risk: first(fields.risk),
+    sourceFieldNotes: {
+      ...(!first(fields.risk) && { risk: 'Tệp nguồn chưa nêu mức rủi ro hoặc ưu tiên.' }),
+      ...(!first(fields.level) && { level: 'Tệp nguồn chưa nêu cấp mục tiêu.' }),
+    },
+    mainFlow: (fields.mainFlow || []).flatMap((line) => line.split(/\s*;\s*(?=(?:\d+[.)]\s+)?[AS]\s*:)/i))
+      .map((line) => line.replace(/^\d+[.)]\s+(?=[AS]\s*:)/i, '')),
+    mainFlowSource: joined(fields.mainFlow),
+    preconditions: flowItems(fields.preconditions),
+    alternateFlows: flowItems(fields.alternateFlows),
+    exceptionFlows: flowItems(fields.exceptionFlows),
+    postconditions: flowItems(fields.postconditions),
+    dependencies: [...flowItems(fields.dependencies), ...(fields.sourceEvidence || []), ...(fields.traceability || [])],
+    sourceEvidence: [...(fields.sourceEvidence || []), ...(fields.traceability || [])],
+  };
+}
+
 const extractUseCaseSharedContext = (value) => {
   const content = normalizeText(value);
   const detailStart = content.search(/^4\.\s*Đặc tả chi tiết\s*$/mi);
@@ -122,109 +284,71 @@ const extractUseCaseSharedContext = (value) => {
   return normalizeText([beforeDetails, afterDetails].filter(Boolean).join('\n\n')).slice(0, 20000);
 };
 
-// BRDs often repeat BR-* codes in an overview matrix before the detailed
-// specifications. Keep only occurrences followed by the actual field labels.
-const splitDetailedRequirementSections = (value) => {
-  const content = normalizeText(value);
-  const heading = /^(BR-[A-Z0-9-]*\d+)\s+([^\n]+)$/gmi;
-  const matches = [...content.matchAll(heading)];
-  const labels = /(?:^|\n)(?:Loại|Mô tả|Mục tiêu nghiệp vụ|Actor \/ Stakeholder|Trong phạm vi|Ngoài phạm vi[^\n]*|Quy tắc nghiệp vụ[^\n]*|Acceptance Criteria[^\n]*|Dữ liệu và hạn chế dữ liệu|Phụ thuộc|Gap \/ Rủi ro[^\n]*|Khuyến nghị baseline|Bằng chứng trong source)(?:\n|$)/gmi;
-  const sections = [];
-  for (let index = 0; index < matches.length; index += 1) {
-    const start = matches[index].index;
-    const end = matches[index + 1]?.index ?? content.length;
-    const section = content.slice(start, end).trim();
-    const labelCount = (section.match(labels) || []).length;
-    if (labelCount >= 6) sections.push(section);
-  }
-  return sections;
-};
-
-const USER_STORY_SECTION_LABELS = new Map([
-  ['mã user story', 'externalId'],
-  ['ưu tiên', 'priority'],
-  ['story points', 'storyPoints'],
-  ['giờ ước tính', 'estimatedHours'],
-  ['giá trị nghiệp vụ', 'businessValue'],
-  ['tags', 'labels'],
-  ['trong phạm vi', 'inScope'],
-  ['ngoài phạm vi', 'outOfScope'],
-  ['acceptance criteria', 'acceptanceCriteria'],
-  ['business rules', 'businessRules'],
-  ['yêu cầu phi chức năng có bằng chứng', 'nonFunctionalRequirements'],
-  ['rủi ro và điểm cần xác nhận', 'risks'],
-  ['giả định', 'assumptions'],
-  ['phụ thuộc', 'dependencies'],
-  ['definition of ready', 'definitionOfReady'],
-  ['definition of done', 'definitionOfDone'],
-  ['dữ liệu kiểm thử cần có', 'testDataRequirements'],
-  ['dữ liệu không được sử dụng', 'dataRestrictions'],
-  ['bằng chứng mã nguồn', 'sourceEvidence'],
-]);
-
-// A structured source document may contain a compact catalog before the full
-// stories. Only headings followed by the detailed field set are retained.
-const splitDetailedUserStorySections = (value) => {
-  const content = normalizeText(value);
-  const heading = /^(US-[A-Z0-9-]*\d+)[ \t]+([^\n]+)$/gmi;
-  const matches = [...content.matchAll(heading)];
-  const labels = /(?:^|\n)(?:Mã User Story|Ưu tiên|Story Points|Giờ ước tính|Giá trị nghiệp vụ|Tags|Trong phạm vi|Ngoài phạm vi|Acceptance Criteria|Business Rules|Yêu cầu phi chức năng có bằng chứng|Rủi ro và điểm cần xác nhận|Giả định|Phụ thuộc|Definition of Ready|Definition of Done|Dữ liệu kiểm thử cần có|Dữ liệu không được sử dụng|Bằng chứng mã nguồn)(?:\n|$)/gmi;
-  const sections = [];
-  for (let index = 0; index < matches.length; index += 1) {
-    const start = matches[index].index;
-    const end = matches[index + 1]?.index ?? content.length;
-    const section = content.slice(start, end).trim();
-    const labelCount = (section.match(labels) || []).length;
-    if (labelCount >= 8 && /^As an?\b.*\bI want\b.*\bso that\b/im.test(section)) sections.push(section);
-  }
-  return sections;
-};
-
-// Preserve every explicit field in the structured DOCX without sending it to
-// an LLM. This avoids token truncation and makes imports repeatable.
-const parseDetailedUserStorySection = (value) => {
+function extractSharedDocumentContext(value) {
   const lines = normalizeText(value).split('\n').map((line) => line.trim()).filter(Boolean);
-  const heading = lines[0]?.match(/^(US-[A-Z0-9-]*\d+)[ \t]+(.+)$/i);
-  const fields = {};
-  let current = '';
-  for (const line of lines.slice(1)) {
-    const key = USER_STORY_SECTION_LABELS.get(line.toLocaleLowerCase('vi'));
-    if (key) {
-      current = key;
-      if (!fields[current]) fields[current] = [];
-      continue;
-    }
-    if (current) fields[current].push(line);
+  const start = lines.findIndex((line) => sharedContextHeading.test(chapterTitle(line)));
+  if (start < 0) return { constraints: [], confirmations: [] };
+  const cutoff = lines.findIndex((line, i) => i > start && /^(?:các giao diện và thực thể dữ liệu|phụ lục|appendix)(?:\s.*)?$/i.test(chapterTitle(line)));
+  const shared = lines.slice(start + 1, cutoff < 0 ? undefined : cutoff);
+  const confirmation = shared.findIndex((line) => /^(?:cần xác nhận với chủ hệ thống|điểm cần xác nhận|open questions)$/i.test(chapterTitle(line)));
+  const rules = shared.slice(0, confirmation < 0 ? undefined : confirmation);
+  const constraints = [];
+  const seen = new Set();
+  for (let i = 0; i < rules.length; i++) {
+    if (!/^QR-\d+$/i.test(rules[i]) || seen.has(rules[i])) continue;
+    const [code, title, description] = rules.slice(i, i + 3);
+    if (!title || !description || /^QR-\d+$/i.test(description)) continue;
+    seen.add(code);
+    const reference = rules[i + 3];
+    constraints.push({ code, title, description, references: reference && !/^QR-\d+$/i.test(reference) ? reference.split(/\s*·\s*/).filter(Boolean) : [] });
   }
-  const values = (key) => (fields[key] || []).map((item) => item.trim()).filter(Boolean);
-  const scalar = (key) => values(key)[0] || '';
-  const numberAtStart = (key) => Number((scalar(key).match(/^\d+(?:[.,]\d+)?/) || ['0'])[0].replace(',', '.')) || 0;
-  const description = lines.slice(1).find((line) => /^As an?\b.*\bI want\b.*\bso that\b/i.test(line)) || '';
-  const priority = scalar('priority');
+  if (!constraints.length && rules.length) constraints.push({ title: chapterTitle(lines[start]), description: rules.join('\n'), references: [] });
+  return { constraints, confirmations: confirmation < 0 ? [] : shared.slice(confirmation + 1) };
+}
+
+function parseDetailedUserStorySection(section) {
+  const { code, title, fields, statements } = readImportSection(section, 'UserStory', storyFields);
+  const numeric = (key) => Number((first(fields[key]).match(/^\d+(?:[.,]\d+)?/)?.[0] || '0').replace(',', '.'));
+  const priority = first(fields.priority);
   return {
-    externalId: scalar('externalId') || heading?.[1] || '',
-    title: heading?.[2] || '',
-    description,
+    ...fields,
+    externalId: code || first(fields.externalId),
+    title,
+    description: [...new Set([...statements, ...(fields.description || [])])].join('\n'),
     priority: ['Critical', 'High', 'Medium', 'Low'].includes(priority) ? priority : 'Medium',
-    storyPoints: Math.min(21, numberAtStart('storyPoints')),
-    estimatedHours: Math.min(10000, numberAtStart('estimatedHours')),
-    businessValue: scalar('businessValue'),
-    labels: values('labels').flatMap((item) => item.split(/\s*,\s*/)).filter(Boolean),
-    inScope: values('inScope'),
-    outOfScope: values('outOfScope'),
-    acceptanceCriteria: values('acceptanceCriteria'),
-    businessRules: values('businessRules'),
-    nonFunctionalRequirements: values('nonFunctionalRequirements'),
-    risks: values('risks'),
-    assumptions: values('assumptions'),
-    dependencies: values('dependencies'),
-    definitionOfReady: values('definitionOfReady'),
-    definitionOfDone: values('definitionOfDone'),
-    testDataRequirements: values('testDataRequirements'),
-    dataRestrictions: values('dataRestrictions'),
-    sourceEvidence: values('sourceEvidence'),
+    sourceFieldNotes: {
+      ...(!['Critical', 'High', 'Medium', 'Low'].includes(priority) && { priority: priority || 'Tệp nguồn chưa nêu ưu tiên.' }),
+      ...(!/^\d/.test(first(fields.storyPoints)) && { storyPoints: first(fields.storyPoints) || 'Chưa ước lượng.' }),
+      ...(!/^\d/.test(first(fields.estimatedHours)) && { estimatedHours: first(fields.estimatedHours) || 'Chưa ước lượng.' }),
+    },
+    storyPoints: Math.min(21, numeric('storyPoints')),
+    estimatedHours: Math.min(10000, numeric('estimatedHours')),
+    businessValue: joined(fields.businessValue),
+    functionalGroup: first(fields.functionalGroup),
+    labels: (fields.labels || []).flatMap((item) => item.split(/\s*,\s*/)).filter(Boolean),
+    acceptanceCriteria: criterionItems(fields.acceptanceCriteria),
+    dependencies: [...(fields.dependencies || []), ...(fields.traceability || [])],
   };
-};
+}
+
+// Structured imports can use the entire extracted document. Keep a clear
+// resource limit for unstructured text sent to AI, rather than dropping its tail.
+function checkImportText(extracted, structured = false) {
+  if (extracted.wasTruncated || (!structured && extracted.text.length > 50000)) {
+    throw new AppError('Tài liệu vượt giới hạn đọc cho định dạng hiện tại. Hãy chia tệp theo nhóm chức năng hoặc dùng tiêu đề có mã cho từng mục để nhập đầy đủ.', 422, { code: 'IMPORT_TEXT_LIMIT' });
+  }
+}
+
+function assertUniqueImportCodes(rows, field) {
+  const codes = new Set();
+  for (const row of rows) {
+    const code = String(row[field] || '').trim().toUpperCase();
+    if (!code) continue;
+    if (codes.has(code)) throw new AppError('Tài liệu có nhiều mục cùng mã ' + code + '. Hãy sửa mã trùng rồi nhập lại.', 422, { code: 'DUPLICATE_DOCUMENT_CODE', itemCode: code });
+    codes.add(code);
+  }
+}
+
 
 const safeOriginalName = (value) => path.basename(String(value || 'document'))
   .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
@@ -257,11 +381,18 @@ const persistDocument = async (buffer, absolutePath) => {
   await fsp.writeFile(absolutePath, buffer, { flag: 'wx' });
 };
 
-const extractDocumentText = async ({ buffer, extension }) => {
+const readWordCell = (node) => {
+  if (node.type === 'text') return node.value;
+  if (node.type === 'tab' || node.type === 'break') return ' ';
+  return (node.children || []).map(readWordCell).join(node.type === 'tableCell' ? ' ' : '');
+};
+
+const extractDocumentText = async ({ buffer, extension, includeTables = false }) => {
   let rawText = '';
   let pageCount = null;
   let warnings = [];
   let extractionMethod;
+  let tables;
 
   if (extension === '.pdf') {
     extractionMethod = 'pdf-parse';
@@ -278,6 +409,15 @@ const extractDocumentText = async ({ buffer, extension }) => {
     const result = await mammoth.extractRawText({ buffer });
     rawText = result.value;
     warnings = (result.messages || []).map((item) => item.message).filter(Boolean).slice(0, 20);
+    if (includeTables) {
+      await mammoth.convertToHtml({ buffer }, {
+        transformDocument(document) {
+          tables = document.children.filter(({ type }) => type === 'table').map(({ children: rows }) =>
+            rows.map(({ children: cells }) => cells.map((cell) => normalizeText(readWordCell(cell)))));
+          return { ...document, children: [] };
+        },
+      });
+    }
   } else if (extension === '.doc') {
     extractionMethod = 'word-extractor';
     const result = await new WordExtractor().extract(buffer);
@@ -313,6 +453,7 @@ const extractDocumentText = async ({ buffer, extension }) => {
     warnings,
     wasTruncated,
     extractionMethod,
+    ...(tables ? { tables } : {}),
   };
 };
 
@@ -328,7 +469,7 @@ const sha256 = (buffer) => crypto.createHash('sha256').update(buffer).digest('he
 module.exports = {
   DOCUMENT_ROOT, MIME_TYPES, MAX_EXTRACTED_CHARS,
   normalizeText, detectBusinessDocumentType, splitDetailedUseCaseSections, parseDetailedUseCaseSection, extractUseCaseSharedContext, splitDetailedRequirementSections,
-  splitDetailedUserStorySections, parseDetailedUserStorySection,
+  parseDetailedRequirementSection, splitDetailedUserStorySections, parseDetailedUserStorySection, extractSharedDocumentContext, checkImportText, assertUniqueImportCodes,
   safeOriginalName, validateSignature, resolveStoragePath,
   buildStorageLocation, persistDocument, extractDocumentText, removeStoredDocument, sha256,
 };

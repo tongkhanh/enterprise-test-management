@@ -141,7 +141,6 @@ const startServer = async () => {
     require('./services/automationResourcesService').initializeAutomationSchedules();
     require('./services/automationResourcesService').startHeartbeat('api');
     require('./services/automationResourcesService').startWorkerWatchdog();
-    require('./services/automationResourcesService').startWorkerWatchdog();
     await recoverInterruptedAutomationJobs();
     const server = require('node:http').createServer(app);
     require('./services/manualBrowserSocketService').attachManualBrowserSockets(server);

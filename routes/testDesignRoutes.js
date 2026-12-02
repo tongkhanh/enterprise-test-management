@@ -8,6 +8,7 @@ router.use(['/test-suites', '/test-cases', '/shared-test-data', '/review-request
 router.get('/test-suites', authorizeWorkspaceList('testcase:read'), asyncHandler(c.listSuites));
 router.post('/test-suites', authorize('testcase:create'), auditLog('CREATE', 'TestSuite'), asyncHandler(c.createSuite));
 router.patch('/test-suites/:id', authorize('testcase:update'), auditLog('UPDATE', 'TestSuite'), asyncHandler(c.updateSuite));
+router.post('/test-suites/:id/move-cases', authorize('testcase:update'), auditLog('UPDATE', 'TestSuite'), asyncHandler(c.moveCasesToSuite));
 router.delete('/test-suites/:id', authorize('testcase:update'), auditLog('DELETE', 'TestSuite'), asyncHandler(c.deleteSuite));
 router.get('/test-cases', authorizeWorkspaceList('testcase:read'), asyncHandler(c.listCases));
 router.post('/test-cases/export', authorize('testcase:read'), auditLog('EXPORT', 'TestCase'), asyncHandler(c.exportCases));

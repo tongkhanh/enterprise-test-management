@@ -46,3 +46,16 @@ test('temporary Gemini 503 preserves a service-unavailable error after retries',
     assert.equal(calls, 3);
   });
 });
+
+test('caller cancellation stops retries for a pending document analysis', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  await fakeRequest(async () => {
+    calls += 1;
+    controller.abort(new Error('document analysis canceled'));
+    return { ok: false, status: 503, headers: { get: () => null }, json: async () => ({ error: { message: 'retry' } }) };
+  }, async () => {
+    await assert.rejects(ai.complete({ prompt: 'test', signal: controller.signal }), /document analysis canceled/);
+    assert.equal(calls, 1);
+  });
+});

@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const c = require('../controllers/requirementController');
 const documents = require('../controllers/documentController');
+const revisions = require('../controllers/userStoryRevisionController');
 const { protect } = require('../middleware/auth');
 const { authorize, authorizeWorkspaceList } = require('../middleware/rbac');
 const { asyncHandler, auditLog } = require('../middleware/error');
@@ -10,6 +11,9 @@ router.use(['/user-stories', '/user-story-documents', '/comments', '/design-mock
 router.get('/user-stories', authorizeWorkspaceList('requirement:read'), asyncHandler(c.listStories));
 router.get('/user-stories/:id', authorize('requirement:read', 'requirement:manage'), asyncHandler(c.getStory));
 router.post('/user-stories', authorize('requirement:manage'), auditLog('CREATE', 'UserStory'), asyncHandler(c.createStory));
+router.post('/user-stories/import-bulk', authorize('requirement:manage'), auditLog('IMPORT', 'UserStory'), asyncHandler(c.importStories));
+router.post('/user-stories/source-revisions/:profileId', authorize('requirement:manage'), uploadUserStoryDocument, asyncHandler(revisions.sourceRevisions));
+router.patch('/user-stories/source-revisions/:profileId', authorize('requirement:manage'), uploadUserStoryDocument, auditLog('UPDATE', 'UserStory'), asyncHandler(revisions.sourceRevisions));
 router.post('/user-stories/bulk-submit-approval', authorize('requirement:manage'), auditLog('SUBMIT_APPROVAL_BULK', 'UserStory'), asyncHandler(c.submitApprovalsBulk));
 router.patch('/user-stories/:id', authorize('requirement:manage'), auditLog('UPDATE', 'UserStory'), asyncHandler(c.updateStory));
 router.post('/user-stories/:id/submit-approval', authorize('requirement:manage'), auditLog('SUBMIT_APPROVAL', 'UserStory'), asyncHandler(c.submitApproval));

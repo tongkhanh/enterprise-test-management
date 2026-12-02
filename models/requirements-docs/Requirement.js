@@ -15,7 +15,7 @@ const requirementSchema = new Schema({
   type: { type: String, enum: ['Functional', 'NonFunctional', 'BusinessRule', 'Integration', 'ChangeRequest'], default: 'Functional' },
   priority: { type: String, enum: ['Critical', 'High', 'Medium', 'Low'], default: 'Medium' },
   release: { type: String, trim: true, maxlength: 120, default: '' },
-  description: { type: String, required: true, trim: true, maxlength: 8000 },
+  description: { type: String, required() { return this.status !== 'Draft' || this.source?.type !== 'CustomerDocument'; }, trim: true, maxlength: 8000 },
   objective: { type: String, trim: true, maxlength: 3000, default: '' },
   actors: { type: [String], default: [] },
   inScope: { type: [String], default: [] },
@@ -42,6 +42,7 @@ const requirementSchema = new Schema({
     section: { type: String, trim: true, maxlength: 500, default: '' },
     fileName: { type: String, trim: true, maxlength: 255, default: '' },
     extractionMethod: { type: String, trim: true, maxlength: 120, default: '' },
+    priorityNote: { type: String, trim: true, maxlength: 300, default: '' },
   },
   attachments: { type: [{ name: String, storagePath: String, mimeType: String, size: Number, uploadedAt: Date }], default: [] },
   technicalEvidence: { type: [{ repository: String, commitSha: String, paths: [String], note: String }], default: [] },
@@ -64,5 +65,7 @@ requirementSchema.index({ project: 1, status: 1 });
 // Keep IDs unique inside one run, without leaking the previous run's review
 // decision into the current run.
 requirementSchema.index({ project: 1, systemProfile: 1, requirementId: 1 }, { unique: true, sparse: true });
+
+require('../../services/functionalGroupingService').functionalGrouping(requirementSchema);
 
 module.exports = mongoose.model('Requirement', requirementSchema);

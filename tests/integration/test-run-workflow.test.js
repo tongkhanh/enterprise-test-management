@@ -23,8 +23,8 @@ test('a Test Run records manual results and runs the reviewed script while retai
   const url = 'https://example.test/login';
   let aiConfigured = false;
   let draftSteps = [
-    { action: 'click', control: 0 },
-    { action: 'assertText', control: 1, value: 'Alternate login' },
+    { action: 'click', sourceStep: 1, control: 0 },
+    { action: 'assertText', sourceStep: 1, control: 1, value: 'Alternate login' },
   ];
   let pageInputs = [];
   t.mock.method(ai, 'isAiConfigured', () => aiConfigured);
@@ -89,14 +89,15 @@ test('a Test Run records manual results and runs the reviewed script while retai
     const environment = await m.TestEnvironment.create({ project: project._id, name: 'Test staging', targetUrl: url, status: 'Ready', autoAnalyze: false, createdBy: owner._id });
     const profile = await m.SystemProfile.create({ project: project._id, name: 'Login', mode: 'SystemProfile', environment: environment._id, createdBy: owner._id });
     const suite = await m.TestSuite.create({ project: project._id, name: 'Login Suite', createdBy: owner._id });
-    const testCase = await m.TestCase.create({ title: 'Alternate login', type: 'Automated', status: 'Approved', testSuite: suite._id, createdBy: owner._id, e2e: { systemProfile: profile._id }, testSteps: [{ stepNumber: 1, action: 'Choose alternate login', expectedResult: 'Alternate login completed', automationAction: 'manual' }] });
+    const functionalGroup = 'Alternate authentication';
+    const testCase = await m.TestCase.create({ title: 'Alternate login', functionalGroup, type: 'Automated', status: 'Approved', testSuite: suite._id, createdBy: owner._id, e2e: { systemProfile: profile._id }, testSteps: [{ stepNumber: 1, action: 'Choose alternate login', expectedResult: 'Alternate login completed', automationAction: 'manual' }] });
     const exportResponse = await fetch(base + '/test-cases/export', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ testCaseIds: [testCase._id] }) });
     assert.equal(exportResponse.status, 200);
     const ExcelJS = require('exceljs');
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(Buffer.from(await exportResponse.arrayBuffer()));
-    const exportedCases = workbook.getWorksheet('Login Suite');
-    assert.ok(exportedCases, 'The workbook should group the exported case by its Project test suite.');
+    const exportedCases = workbook.getWorksheet(functionalGroup);
+    assert.ok(exportedCases, 'The workbook should group the exported case by its functional group.');
     const storedTestCase = await m.TestCase.findById(testCase._id);
     assert.match(String(exportedCases.getCell('A2').value), /^TC-/);
     assert.ok(workbook.getWorksheet('Summary & Coverage'));
@@ -114,23 +115,29 @@ test('a Test Run records manual results and runs the reviewed script while retai
     assert.equal((await m.TestRun.findById(manual._id)).failedCount, 1);
 
     const execution = (await request(`/test-runs/${auto._id}`)).executions[0];
-    const draft = await request('/automation-scripts', 'POST', { testCase: testCase._id, engine: 'Playwright' }, 201);
-    assert.equal(draft.status, 'Generated');
-    const blockedReadiness = await request(`/test-executions/${execution._id}/automation-preflight?scriptId=${draft._id}`);
-    assert.equal(blockedReadiness.ready, false);
-    assert.equal(blockedReadiness.checks.find((item) => item.name === 'Script').ready, false);
-    assert.ok(draft.generationNote);
-    assert.equal((await request(`/automation-scripts/${draft._id}/validate`, 'POST', { code: draft.code })).status, 'Generated');
+    await request('/automation-scripts', 'POST', { testCase: testCase._id, engine: 'Playwright' }, 422);
     aiConfigured = true;
     const generated = await request('/automation-scripts', 'POST', { testCase: testCase._id, engine: 'Playwright' }, 201);
     assert.match(generated.code, /getByRole\("button"/);
     assert.doesNotMatch(generated.code, /TODO manual/);
     assert.equal((await m.TestCase.findById(testCase._id)).testSteps[0].automationAction, 'manual');
+    const blockedReadiness = await request(`/test-executions/${execution._id}/automation-preflight?scriptId=${generated._id}`);
+    assert.equal(blockedReadiness.ready, false);
+    assert.equal(blockedReadiness.checks.find((item) => item.name === 'Script').ready, false);
     await request(`/test-executions/${execution._id}/auto`, 'POST', { scriptId: generated._id }, 409);
     const code = generated.code.replace('toContainText("Alternate login")', 'toContainText("Alternate login completed")');
     const validated = await request(`/automation-scripts/${generated._id}/validate`, 'POST', { code });
     assert.equal(validated.status, 'Validated');
-    await request(`/automation-scripts/${generated._id}/review`, 'PATCH', { status: 'Approved' });
+    const approveAfterTrial = async (id) => {
+      await request(`/automation-scripts/${id}/review`, 'PATCH', { status: 'Approved' }, 409);
+      const trial = await request(`/automation-scripts/${id}/trial`, 'POST', {}, 202);
+      assert.equal(trial.trial, true);
+      assert.equal(trial.environment, String(environment._id));
+      // The mocked queue does not start a worker. Record the successful trial result.
+      await m.AutomationRun.updateOne({ _id: trial._id }, { status: 'Passed', completedAt: new Date() });
+      await request(`/automation-scripts/${id}/review`, 'PATCH', { status: 'Approved' });
+    };
+    await approveAfterTrial(generated._id);
     assert.equal((await request(`/test-executions/${execution._id}/automation-preflight?scriptId=${generated._id}`)).ready, true);
     const queued = await request(`/test-executions/${execution._id}/auto`, 'POST', { scriptId: generated._id }, 202);
     automationRunId = queued._id;
@@ -185,7 +192,7 @@ test('a Test Run records manual results and runs the reviewed script while retai
     const replacement = await request('/automation-scripts', 'POST', { testCase: testCase._id, engine: 'Playwright' }, 201);
     await request(`/test-executions/${execution._id}/auto`, 'POST', { scriptId: replacement._id }, 409);
     await request(`/automation-scripts/${replacement._id}/validate`, 'POST', { code });
-    await request(`/automation-scripts/${replacement._id}/review`, 'PATCH', { status: 'Approved' });
+    await approveAfterTrial(replacement._id);
     const retest = await request(`/test-executions/${execution._id}/auto`, 'POST', { scriptId: replacement._id }, 202);
     assert.notEqual(retest._id, automationRunId);
     const awaitingRetest = await m.TestExecution.findById(execution._id);
@@ -210,10 +217,10 @@ test('a Test Run records manual results and runs the reviewed script while retai
       { type: 'password', label: 'Password', locator: { strategy: 'css', value: '#password' } },
     ];
     draftSteps = [
-      { action: 'fill', control: 0, value: 'standard_user' },
-      { action: 'fill', control: 1, value: 'wrong_password' },
-      { action: 'click', control: 2 },
-      { action: 'assertText', control: 3, value: 'Incorrect credentials' },
+      { action: 'fill', sourceStep: 1, control: 0, value: 'standard_user' },
+      { action: 'fill', sourceStep: 2, control: 1, value: 'wrong_password' },
+      { action: 'click', sourceStep: 3, control: 2 },
+      { action: 'assertText', sourceStep: 3, control: 3, value: 'Incorrect credentials' },
     ];
     const repaired = await request('/automation-scripts', 'POST', { testCase: negative._id, engine: 'Playwright' }, 201);
     assert.equal(repaired.status, 'Validated');

@@ -62,18 +62,22 @@ const resolveApprovalMode = ({ actor, creator, workspaceOwner, qualified = [], f
  * reviewer. If it does not, the Workspace Owner is the fallback. Self-review
  * is the final option and always requires an explicit reason.
  */
-const approvalContext = async ({ projectId, actorId, creatorId, responsibility, fallbackResponsibility }) => {
+async function getProjectApprovalContext(projectId) {
   const project = await Project.findById(projectId).select('workspace owner');
   if (!project) throw new AppError('Project không tồn tại.', 404);
   // Approval responsibility is Project-scoped. A stale or broader Workspace
   // role must never override the member's explicit role in this Project.
   const projectMemberships = await ProjectMembership.find({ project: project._id, isActive: true }).select('user role');
-  const actor = idOf(actorId);
-  const creator = idOf(creatorId);
   const owner = idOf(project.owner);
   // Workspace ownership is authoritative; older Projects may not retain an
   // owner field, so resolve it from the Workspace when necessary.
   const workspaceOwner = owner || idOf((await require('../models').Workspace.findById(project.workspace).select('owner'))?.owner);
+  return { workspaceOwner, projectMemberships };
+}
+
+function approvalContext({ actorId, creatorId, responsibility, fallbackResponsibility }, { workspaceOwner, projectMemberships }) {
+  const actor = idOf(actorId);
+  const creator = idOf(creatorId);
   const qualified = [...new Set(projectMemberships
     .filter((item) => roleHasResponsibility(item.role, responsibility, { includeOwner: false }))
     .map((item) => idOf(item.user)))];
@@ -81,13 +85,17 @@ const approvalContext = async ({ projectId, actorId, creatorId, responsibility, 
     .filter((item) => roleHasResponsibility(item.role, fallbackResponsibility, { includeOwner: false }))
     .map((item) => idOf(item.user)))] : [];
   return { actor, creator, workspaceOwner, qualified, fallbackQualified, responsibility };
-};
+}
 
-const getArtifactApprovalEligibility = async (options) => resolveApprovalEligibility(await approvalContext(options));
+function resolveProjectArtifactEligibility(options, projectContext) {
+  return resolveApprovalEligibility(approvalContext(options, projectContext));
+}
+
+const getArtifactApprovalEligibility = async (options) => resolveProjectArtifactEligibility(options, await getProjectApprovalContext(options.projectId));
 
 const authorizeArtifactApproval = async ({ reason, ...options }) => {
-  const context = await approvalContext(options);
+  const context = approvalContext(options, await getProjectApprovalContext(options.projectId));
   return resolveApprovalMode({ ...context, reason });
 };
 
-module.exports = { authorizeArtifactApproval, getArtifactApprovalEligibility, resolveApprovalEligibility, resolveApprovalMode, roleHasResponsibility, BUSINESS_ROLES, QA_ROLES };
+module.exports = { authorizeArtifactApproval, getArtifactApprovalEligibility, getProjectApprovalContext, resolveProjectArtifactEligibility, resolveApprovalEligibility, resolveApprovalMode, roleHasResponsibility, BUSINESS_ROLES, QA_ROLES };

@@ -7,4 +7,5 @@ storage/automation/
 storage/user-story-documents/
 storage/environment-workspaces/
 .env
+/.codex-backups/
 *.log

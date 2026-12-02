@@ -3,7 +3,7 @@ const {
   TestSuite, TestCase, SharedTestData, ReviewRequest, Notification, SystemProfile,
   User, Project, ProjectMembership,
 } = require('../models');
-const { AppError, list, getById, send } = require('../utils/http');
+const { AppError, list, getById, send, assertObjectId } = require('../utils/http');
 const { addKpiPoints } = require('../services/kpiService');
 const { assertProjectAccess, getAccessibleProjectIds } = require('../services/projectAccessService');
 const { recordProjectActivity } = require('../services/projectActivityService');
@@ -45,15 +45,21 @@ const createSuite = async (req, res) => {
     const profile = await SystemProfile.findById(req.body.systemProfile).select('project');
     if (!profile || String(profile.project) !== String(req.body.project)) throw new AppError('System Profile phải thuộc cùng Project.', 400);
   }
-  send(res, await TestSuite.create({ ...req.body, createdBy: req.user._id }), 201);
+  const { designKey: _internalKey, isDesignIntake: _intake, ...fields } = req.body;
+  send(res, await TestSuite.create({ ...fields, createdBy: req.user._id }), 201);
 };
 
 const updateSuite = async (req, res) => {
   const suite = await getById(TestSuite, req.params.id);
   await assertProjectAccess(req.user, suite.project);
+  if (suite.isDesignIntake) throw new AppError('Khu vực chờ phân Suite do Studio quản lý.', 409);
   req._auditBefore = suite.toObject();
   if (String(req.body.parentSuite || '') === String(suite._id)) throw new AppError('Suite không thể là cha của chính nó.', 400);
-  Object.assign(suite, req.body);
+  const { designKey: _internalKey, isDesignIntake: _intake, ...changes } = req.body;
+  const originalName = suite.name;
+  const originalParent = String(suite.parentSuite || '');
+  Object.assign(suite, changes);
+  if (suite.designKey && (suite.name !== originalName || String(suite.parentSuite || '') !== originalParent)) suite.designKey = undefined;
   await suite.save();
   send(res, suite);
 };
@@ -98,24 +104,35 @@ const getCase = async (req, res) => {
   send(res, { ...testCase.toObject(), quality: evaluateTestCase(testCase) });
 };
 
-// A QA workbook represents a selected set of cases.  It deliberately accepts
-// IDs rather than a project-wide implicit export so the user sees exactly the
-// cases they chose in the current Profile / Use Case view.
+// Export selected cases or all cases in an explicitly selected document round.
 const exportCases = async (req, res) => {
-  const requestedIds = [...new Set(Array.isArray(req.body?.testCaseIds) ? req.body.testCaseIds.map(String).filter(Boolean) : [])];
-  if (!requestedIds.length || requestedIds.length > 500) throw new AppError('Chọn từ 1 đến 500 Test Case để xuất Excel.', 400);
+  const { testCaseIds, systemProfileId } = req.body || {};
+  const requestedIds = [...new Set(Array.isArray(testCaseIds) ? testCaseIds.map(String).filter(Boolean) : [])];
+  if (!systemProfileId && (!requestedIds.length || requestedIds.length > 500)) throw new AppError('Chọn từ 1 đến 500 Test Case để xuất Excel.', 400);
+  if (testCaseIds !== undefined && !requestedIds.length) throw new AppError('Danh sách Test Case không hợp lệ.', 400);
   if (requestedIds.some((id) => !mongoose.isValidObjectId(id))) throw new AppError('Danh sách Test Case không hợp lệ.', 400);
-  const cases = await TestCase.find({ _id: { $in: requestedIds } })
+  const filter = requestedIds.length ? { _id: { $in: requestedIds } } : {};
+  let profile;
+  if (systemProfileId) {
+    assertObjectId(systemProfileId, 'Đợt tài liệu');
+    profile = await getById(SystemProfile, systemProfileId);
+    await assertProjectAccess(req.user, profile.project);
+    filter['e2e.systemProfile'] = profile._id;
+  }
+  const cases = await TestCase.find(filter)
     .populate('testSuite', 'name project')
     .populate('userStory linkedUserStories', 'title externalReference acceptanceCriteria')
     .populate('e2e.useCase linkedUseCases', 'name code scope')
     .populate('e2e.requirements linkedRequirements', 'requirementId title scope')
     .sort({ testCaseId: 1, createdAt: 1 })
     .lean();
-  if (cases.length !== requestedIds.length) throw new AppError('Có Test Case không tồn tại hoặc không còn khả dụng.', 404);
-  const projectIds = [...new Set(cases.map((item) => String(item.testSuite?.project || '')).filter(Boolean))];
-  if (projectIds.length !== 1) throw new AppError('Một lần xuất chỉ bao gồm Test Case thuộc cùng một Project.', 400);
-  await assertProjectAccess(req.user, projectIds[0]);
+  if (requestedIds.length && cases.length !== requestedIds.length) throw new AppError('Có Test Case không tồn tại hoặc không thuộc đợt đã chọn.', 404);
+  if (!cases.length) throw new AppError('Đợt tài liệu này chưa có Test Case để xuất Excel.', 404);
+  const projectId = String(profile?.project || cases[0].testSuite?.project || '');
+  if (!projectId || cases.some((item) => String(item.testSuite?.project || '') !== projectId)) {
+    throw new AppError('Một lần xuất chỉ bao gồm Test Case thuộc cùng một Project.', 400);
+  }
+  if (!profile) await assertProjectAccess(req.user, projectId);
   const output = await exportTestCases(await resolveExportRuntime(cases));
   res.setHeader('Content-Type', output.mime);
   res.setHeader('Content-Disposition', 'attachment; filename="test-cases.xlsx"');
@@ -125,6 +142,7 @@ const exportCases = async (req, res) => {
 const createCase = async (req, res) => {
   const suite = await getById(TestSuite, req.body.testSuite);
   await assertProjectAccess(req.user, suite.project);
+  if (suite.isDesignIntake) throw new AppError('Hãy chọn một Test Suite để tạo Test Case thủ công.', 422);
   const testCase = await TestCase.create({ ...req.body, createdBy: req.user._id });
   await addKpiPoints({ user: req.user._id, project: suite.project, points: 2, reason: `Viết test case: ${testCase.title}`, entityType: 'TestCase', entityId: testCase._id, counters: { testCasesWritten: 1 } });
   send(res, testCase, 201);
@@ -136,6 +154,9 @@ const updateCase = async (req, res) => {
   await assertProjectAccess(req.user, suite.project);
   req._auditBefore = testCase.toObject();
   if (testCase.e2e?.systemProfile && testCase.status === 'NeedsReview') throw new AppError('Test Case đang chờ duyệt, không thể chỉnh sửa.', 409);
+  if ((suite.isDesignIntake || testCase.e2e?.systemProfile) && req.body.testSuite !== undefined && String(req.body.testSuite) !== String(testCase.testSuite)) {
+    throw new AppError('Dùng Tổ chức Test Suite để chuyển Test Case đã duyệt.', 409);
+  }
   const editable = [
     'title', 'objective', 'description', 'preconditions', 'postconditions', 'testDesignTechniques', 'priority', 'type', 'estimatedTime',
     'testSteps', 'tags', 'testSuite', 'userStory', 'sharedTestData', 'targetUrl',
@@ -156,6 +177,40 @@ const deleteCase = async (req, res) => {
   req._auditBefore = testCase.toObject();
   await Promise.all([ReviewRequest.deleteMany({ testCase: testCase._id }), testCase.deleteOne()]);
   send(res, { _id: testCase._id });
+};
+
+const moveCasesToSuite = async (req, res) => {
+  const { sourceSuiteId, testCases } = req.body;
+  assertObjectId(sourceSuiteId, 'Suite hiện tại');
+  assertObjectId(req.params.id, 'Suite đích');
+  if (String(sourceSuiteId) === String(req.params.id)) throw new AppError('Chọn Suite đích khác Suite hiện tại.', 422);
+  if (!Array.isArray(testCases) || !testCases.length || testCases.length > 100) throw new AppError('Chọn từ 1 đến 100 Test Case.', 422);
+  const ids = [...new Set(testCases.map(String))];
+  ids.forEach((id) => assertObjectId(id, 'Test Case'));
+  const [source, destination] = await Promise.all([getById(TestSuite, sourceSuiteId), getById(TestSuite, req.params.id)]);
+  await assertProjectAccess(req.user, source.project, { permission: 'testcase:update' });
+  if (String(source.project) !== String(destination.project)) throw new AppError('Hai Suite phải thuộc cùng Project.', 409);
+  if (destination.isDesignIntake) throw new AppError('Hãy chọn một Test Suite để lưu chính thức.', 422);
+  const filter = { _id: { $in: ids }, testSuite: source._id };
+  const cases = await TestCase.find(filter).select('status e2e.systemProfile').lean();
+  if (cases.length !== ids.length) throw new AppError('Danh sách Test Case đã thay đổi. Hãy tải lại danh sách.', 409);
+  const studioCases = cases.filter((item) => source.isDesignIntake || item.e2e?.systemProfile);
+  if (studioCases.some((item) => item.status !== 'Approved')) throw new AppError('Chỉ Test Case đã duyệt mới được phân Suite.', 409);
+  if (studioCases.length === cases.length) filter.status = 'Approved';
+  else if (studioCases.length) filter.$or = [{ status: 'Approved' }, { _id: { $nin: studioCases.map((item) => item._id) } }];
+  const targetProfile = String(destination.systemProfile || '');
+  if (targetProfile && cases.some((item) => String(item.e2e?.systemProfile || source.systemProfile || '') !== targetProfile)) {
+    throw new AppError('Suite đích phải phù hợp với phạm vi tài liệu của Test Case.', 409);
+  }
+  const { SuiteInput } = require('../services/automationInputService');
+  const saved = await SuiteInput.find({ suite: source._id }).select('fields caseFields').lean();
+  if (saved.some((row) => row.fields?.length || ids.some((id) => row.caseFields?.[id]?.length))) {
+    throw new AppError('Suite nguồn có dữ liệu thực thi đã lưu. Các case được giữ tại Suite hiện tại để bảo toàn cấu hình.', 409);
+  }
+  const result = await TestCase.updateMany(filter, { $set: { testSuite: destination._id } }, { timestamps: false });
+  req._auditEntityId = destination._id;
+  req._auditAfter = { sourceSuiteId, destination: destination._id, testCases: ids, moved: result.modifiedCount };
+  send(res, { moved: result.modifiedCount });
 };
 
 const listData = async (req, res) => {
@@ -283,7 +338,7 @@ const decideReview = async (req, res) => {
 };
 
 module.exports = {
-  listSuites, createSuite, updateSuite, deleteSuite,
+  listSuites, createSuite, updateSuite, deleteSuite, moveCasesToSuite,
   listCases, getCase, exportCases, createCase, updateCase, deleteCase,
   listData, createData, updateData, deleteData,
   listReviews, submitReview, decideReview,

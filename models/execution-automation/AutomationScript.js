@@ -7,6 +7,7 @@ const schema = new mongoose.Schema({
   generationEnvironment: { type: mongoose.Schema.Types.ObjectId, ref: 'TestEnvironment', default: null },
   runtimeUrl: { type: String, default: '' },
   generationNote: { type: String, default: '' },
+  generationSuggestions: [String],
   preparation: {
     type: new mongoose.Schema({
       systemProfile: { type: mongoose.Schema.Types.ObjectId, ref: 'SystemProfile' },
@@ -16,6 +17,14 @@ const schema = new mongoose.Schema({
       dataRow: { type: Number, default: 0 },
       fixture: { type: mongoose.Schema.Types.ObjectId, ref: 'AutomationFixture' },
       inputHash: String,
+      inputMode: String,
+      inputs: [mongoose.Schema.Types.Mixed],
+      extraRoles: [String],
+      setup: {
+        type: new mongoose.Schema({ note: String, confirmed: Boolean, selector: String, expected: String }, { _id: false }),
+        default: undefined,
+      },
+      blockedPreparation: String,
     }, { _id: false }),
     default: undefined,
   },

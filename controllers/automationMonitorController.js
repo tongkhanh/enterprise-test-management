@@ -35,9 +35,9 @@ const preflight = async (req, res) => {
   try {
     if (req.query.dataset && !await Dataset.exists({ _id: req.query.dataset, project: run.testPlan.project })) throw new Error();
     if (req.query.fixture && !await Fixture.exists({ _id: req.query.fixture, project: run.testPlan.project, environment: environment?._id })) throw new Error();
-    if (script && environment) resources.substitute(script.code, await resources.runtimeData({ environment: environment._id, testCase: testCase._id, dataset: script.preparation?.dataset || req.query.dataset, dataRow: script.preparation?.dataRow }), script.engine);
+    if (script && environment) resources.substitute(script.code, await resources.runtimeData({ ...script.preparation?.toObject(), environment: environment._id, testCase: testCase._id, dataset: script.preparation?.dataset || req.query.dataset }), script.engine);
   } catch { dataReady = false; }
-  check('Test Data / Fixture', dataReady, 'Bổ sung dataset/secret còn thiếu; fixture phải thuộc Environment đang chọn.');
+  check('Dữ liệu thực thi', dataReady, 'Bổ sung biến hoặc secret cho revision trong Auto Test.');
   const history = await AutomationRun.find({ testExecution: execution._id }).sort({ createdAt: -1 }).limit(20).select('_id status attempt engine startedAt completedAt createdAt').lean();
   check('Runner', !history.some((item) => ['Queued', 'Preparing', 'Running', 'Collecting'].includes(item.status)), 'Đợi lượt chạy đang hoạt động kết thúc trước khi Retest.');
   send(res, { ready: checks.every((item) => item.ready), checks, history, scriptId: script?._id });

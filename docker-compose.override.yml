@@ -1,6 +1,9 @@
 services:
   api:
     command: npm run dev
+    environment:
+      # Windows bind mounts can miss file change events inside the container.
+      CHOKIDAR_USEPOLLING: "true"
     ports:
       - "5000:5000"
       - "5173:5173"

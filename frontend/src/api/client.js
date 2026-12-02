@@ -276,6 +276,10 @@ export const aiApi = {
       .then((response) => response.data),
 };
 export const e2eApi = {
+  ensureDesignSuite: (profile, body) => api.post(`/system-profiles/${profile}/design-suite`, body).then(data),
+  proposeDesignSuites: (profile, body) => api.post(`/system-profiles/${profile}/suite-proposal`, body, { timeout: 120000 }).then(data),
+  applyDesignSuites: (profile, body) => api.post(`/system-profiles/${profile}/suite-assignment`, body).then(data),
+  regroupTestCases: (profile, body) => api.post(`/system-profiles/${profile}/regroup-test-cases`, body).then(data),
   technicalReferences: (project, systemProfile = "") => api.get("/technical-references", { params: { project, systemProfile: systemProfile || undefined } }).then(data),
   uploadTechnicalReference: (project, systemProfile, reference, file) => {
     const body = new FormData();
@@ -288,13 +292,43 @@ export const e2eApi = {
     return api.post("/technical-references/upload", body, { timeout: 180_000, headers: { "Content-Type": "multipart/form-data" } }).then(data);
   },
   createTechnicalReferenceLink: (body) => api.post("/technical-references/link", body).then(data),
+  functionalGroups: (project) => api.get("/functional-groups", { params: { project } }).then(data),
+  updateFunctionalGroups: (project, assignments) => api.patch("/functional-groups", { project, assignments }).then(data),
   requirements: (systemProfile) => api.get("/requirements", { params: { systemProfile } }).then(data),
   createRequirement: (body) => api.post("/requirements", body).then(data),
   updateRequirement: (id, body) => api.patch(`/requirements/${id}`, body).then(data),
   decideRequirement: (id, body) => api.patch(`/requirements/${id}/decision`, body).then(data),
-  decideRequirementsBulk: (body) => api.post('/requirements/bulk-decision', body).then(data),
+  decideRequirementsBulk: async (body) => {
+    const ids = [...new Set(body.ids)];
+    const batchSize = 200;
+    if (ids.length <= batchSize) return api.post('/requirements/bulk-decision', { ...body, ids }).then(data);
+    const results = [];
+    for (let offset = 0; offset < ids.length; offset += batchSize) {
+      const batch = await api.post('/requirements/bulk-decision', { ...body, ids: ids.slice(offset, offset + batchSize) }).then(data);
+      results.push(...batch.results);
+    }
+    const succeeded = results.filter((result) => result.success).length;
+    return { results, summary: { requested: ids.length, succeeded, failed: results.length - succeeded } };
+  },
   importBatches: (systemProfile, artifactType) => api.get('/document-import-batches', { params: { systemProfile, artifactType } }).then(data),
+  importContext: (id) => api.get(`/document-import-batches/${id}/context`).then(data),
   rollbackImportBatch: (id) => api.post(`/document-import-batches/${id}/rollback`, {}).then(data),
+  requirementSourceRevision: (id, file, confirmation) => {
+    const body = new FormData();
+    body.append("document", file);
+    if (confirmation) {
+      body.append("token", confirmation.token);
+      body.append("fields", JSON.stringify(confirmation.fields));
+    }
+    return api.request({ url: `/requirements/${id}/source-revision`, method: confirmation ? "patch" : "post", data: body }).then(data);
+  },
+  batchRequirementSourceRevision: (profileId, documentType, file, selection) => {
+    const body = new FormData();
+    body.append("document", file);
+    body.append("documentType", documentType);
+    if (selection) body.append("selection", JSON.stringify(selection));
+    return api.request({ url: `/system-profiles/${profileId}/requirement-source-revisions`, method: selection ? "patch" : "post", data: body }).then(data);
+  },
   importRequirements: (systemProfile, source, file, scope = null, documentType = "Requirement", references = []) => {
     const body = new FormData();
     body.append("systemProfile", systemProfile);
@@ -400,15 +434,9 @@ export const e2eApi = {
   derivedTestBasis: (project, systemProfile = "") =>
     api.get("/derived-test-basis", { params: { project, systemProfile: systemProfile || undefined } }).then(data),
   generateDerivedTestBasis: (body) =>
-    api.post("/derived-test-basis/generate", body, { timeout: 180_000 }).then(e2eData),
+    api.post("/derived-test-basis/generate", body, { timeout: body.documentMode === "Compilation" ? 720_000 : 180_000 }).then(e2eData),
   analyzeTestBasisSources: (body) => api.post("/derived-test-basis/analyze-sources", body, { timeout: 180_000 }).then(data),
   updateDerivedTestBasis: (id, body) => api.patch(`/derived-test-basis/${id}`, body).then(data),
-  acceptDerivedTestBasis: (id, reviewNote = "") => api.post(`/derived-test-basis/${id}/accept`, { reviewNote }).then(data),
-  archiveDerivedTestBasis: (id) => api.post(`/derived-test-basis/${id}/archive`, {}).then(data),
-  compareDerivedTestBasis: (id, body) => api.post(`/derived-test-basis/${id}/compare`, body).then(data),
-  supersedeDerivedTestBasis: (id, body) => api.post(`/derived-test-basis/${id}/supersede`, body).then(data),
-  applyDerivedFields: (id, body) => api.post(`/derived-test-basis/${id}/apply-selected-fields`, body).then(data),
-  adoptDerivedTestBasis: (id) => api.post(`/derived-test-basis/${id}/adopt`, {}).then(data),
   downloadDerivedTestBasis: (id, format = "docx") => api.get(`/derived-test-basis/${id}/download`, { params: { format }, responseType: "blob" }).then((response) => response.data),
   generateCases: (useCaseId, body) =>
     api
@@ -430,12 +458,19 @@ export const e2eApi = {
       .then(e2eData),
 };
 export const requirementApi = {
+  batchStorySourceRevision: (profileId, file, selection) => {
+    const body = new FormData();
+    body.append("document", file);
+    if (selection) body.append("selection", JSON.stringify(selection));
+    return api.request({ url: `/user-stories/source-revisions/${profileId}`, method: selection ? "patch" : "post", data: body }).then(data);
+  },
   reviewStories: () => allPages("/user-stories"),
   pendingStories: () =>
     api
       .get("/user-stories?approvalStatus=PendingApproval&limit=100")
       .then(data),
   createStory: (body) => api.post("/user-stories", body).then(data),
+  importStories: (body) => api.post("/user-stories/import-bulk", body, { timeout: 180_000 }).then(data),
   updateStory: (id, body) => api.patch(`/user-stories/${id}`, body).then(data),
   submitApproval: (id) =>
     api.post(`/user-stories/${id}/submit-approval`).then(data),
@@ -449,23 +484,28 @@ export const requirementApi = {
     api.patch(`/user-stories/${id}/qa-testability`, body).then(data),
 };
 export const testCaseApi = {
+  create: (body) => api.post('/test-cases', body).then(data),
   list: (params = "limit=100") => api.get(`/test-cases?${params}`).then(data),
   listAll: (project) => allPages("/test-cases", { project }),
-  exportMany: (testCaseIds) =>
-    api.post("/test-cases/export", { testCaseIds }, { responseType: "blob" }),
+  exportMany: (testCaseIds, { systemProfileId, signal } = {}) =>
+    api.post("/test-cases/export", { testCaseIds, systemProfileId }, { responseType: "blob", signal }),
   update: (id, body) => api.patch(`/test-cases/${id}`, body).then(data),
   reviews: (params = "") => api.get(`/review-requests?${params}`).then(data),
+  reviewsAll: (reviewer) => allPages("/review-requests", { reviewer }),
   submitReview: (id, body) =>
     api.post(`/test-cases/${id}/review`, body).then(data),
   decide: (id, body) =>
     api.patch(`/review-requests/${id}/decision`, body).then(data),
 };
 export const testSuiteApi = {
+  moveCases: (id, body) => api.post(`/test-suites/${id}/move-cases`, body).then(data),
   create: (body) => api.post("/test-suites", body).then(data),
   update: (id, body) => api.patch(`/test-suites/${id}`, body).then(data),
   remove: (id) => api.delete(`/test-suites/${id}`).then(data),
 };
 export const boardApi = {
+  suiteHandoffs: (profile) => api.get(`/system-profiles/${profile}/suite-handoffs`).then(data),
+  publishSuite: (profile, suite, token) => api.post(`/system-profiles/${profile}/suite-handoffs/${suite}`, { token }).then(data),
   get: ({ project, cycle, assignee = "", priority = "" }) =>
     api
       .get("/board-items", {
@@ -500,6 +540,10 @@ export const automationLabApi = {
   generateScript: (body) => api.post("/automation-scripts", body, { timeout: 90000 }).then(data),
   generateScriptsBulk: (body) => api.post('/automation-scripts/bulk-generate', body, { timeout: 300000 }).then(data),
   checkScriptInputs: (body) => api.post('/automation-scripts/check-inputs', body, { timeout: 300000 }).then(data),
+  suiteInputs: (suite, environment) => api.get(`/automation-preparation/suites/${suite}`, { params: { environment } }).then(data),
+  saveSuiteInputs: (suite, environment, fields) => api.put(`/automation-preparation/suites/${suite}`, { environment, fields }).then(data),
+  saveSuiteCaseInputs: (suite, environment, testCase, fields) => api.put(`/automation-preparation/suites/${suite}/cases/${testCase}`, { environment, fields }).then(data),
+  exportSuite: (suite, scripts) => api.post(`/automation-preparation/suites/${suite}/export`, { scripts }, { responseType: 'blob' }),
   preparationProfiles: (project) => api.get('/automation-preparation/profiles', { params: { project } }).then(data),
   createPreparationProfile: (body) => api.post('/automation-preparation/profiles', body).then(data),
   saveLoginProfile: (id, body) => api.put(`/test-environments/${id}/login-profile`, body).then(data),
@@ -608,13 +652,18 @@ export const executionApi = {
   executeRun: (id, body = {}) =>
     api.post(`/test-runs/${id}/execute`, body).then(data),
   suggestPlanFromRequirements: (body, options = {}) =>
-    api.post("/test-plans/suggest-from-requirements", body, { timeout: 75000, ...options }).then(data),
-  importPlanDocument: (project, systemProfile, file) => {
+    api.post("/test-plans/suggest-from-requirements", body, { timeout: 180_000, ...options }).then(data),
+  importPlanDocument: (project, systemProfile, file, { supplement = false, signal } = {}) => {
     const body = new FormData();
     body.append("project", project);
     body.append("systemProfile", systemProfile);
     body.append("document", file);
-    return api.post("/test-plans/import-document", body, { timeout: 180_000, headers: { "Content-Type": "multipart/form-data" } }).then(data);
+    if (supplement) body.append("mode", "supplement");
+    return api.post("/test-plans/import-document", body, {
+      signal, timeout: 180_000,
+      ...(supplement ? { params: { mode: "supplement" } } : {}),
+      headers: { "Content-Type": "multipart/form-data" },
+    }).then(data);
   },
   suggestPlan: (body) => api.post("/test-plans/suggest", body).then(data),
   decidePlan: (id, body) =>

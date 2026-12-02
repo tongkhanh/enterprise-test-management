@@ -5,6 +5,8 @@ const { authorize } = require('../middleware/rbac');
 const { asyncHandler, auditLog } = require('../middleware/error');
 
 router.use(protect);
+router.get('/system-profiles/:profileId/suite-handoffs', authorize('project:read'), asyncHandler(c.listSuiteHandoffs));
+router.post('/system-profiles/:profileId/suite-handoffs/:suiteId', authorize('testcase:update'), auditLog('UPDATE', 'SystemProfile'), asyncHandler(c.handoffSuite));
 router.get('/board-items', authorize('project:read'), asyncHandler(c.listBoard));
 router.get('/board-items/:id', authorize('project:read'), asyncHandler(c.getBoardItem));
 router.patch('/board-items/:id', authorize('execution:execute', 'execution:manage'), auditLog('UPDATE', 'BoardItem'), asyncHandler(c.updateBoardItem));

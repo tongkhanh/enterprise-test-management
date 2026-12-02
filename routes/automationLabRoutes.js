@@ -11,6 +11,10 @@ router.get('/automation-scripts', authorize('execution:execute', 'execution:mana
 router.post('/automation-scripts', authorize('execution:execute', 'execution:manage'), auditLog('CREATE', 'AutomationScript'), asyncHandler(c.createScript));
 router.post('/automation-scripts/bulk-generate', authorize('execution:execute', 'execution:manage'), auditLog('CREATE', 'AutomationScriptBulk'), asyncHandler(c.bulkGenerate));
 router.post('/automation-scripts/check-inputs', authorize('execution:execute', 'execution:manage'), asyncHandler(c.checkInputs));
+router.put('/automation-preparation/suites/:suite/cases/:testCase', authorize('execution:execute', 'execution:manage'), asyncHandler(c.saveCaseInputs));
+router.post('/automation-preparation/suites/:suite/export', authorize('execution:execute', 'execution:manage'), asyncHandler(c.exportSuite));
+router.get('/automation-preparation/suites/:suite', authorize('execution:execute', 'execution:manage'), asyncHandler(c.getSuiteInputs));
+router.put('/automation-preparation/suites/:suite', authorize('execution:execute', 'execution:manage'), asyncHandler(c.saveSuiteInputs));
 router.get('/automation-preparation/profiles', authorize('execution:execute', 'execution:manage'), asyncHandler(c.preparationProfiles));
 router.post('/automation-preparation/profiles', authorize('execution:execute', 'execution:manage'), asyncHandler(c.createPreparationProfile));
 router.put('/test-environments/:id/login-profile', authorize('execution:manage'), asyncHandler(c.configureLogin));
@@ -21,7 +25,7 @@ router.patch('/automation-scripts/bulk-review', authorize('testcase:approve'), a
 router.get('/automation-scripts/:id/download', authorize('execution:execute', 'execution:manage'), asyncHandler(c.downloadScript));
 router.post('/automation-scripts/:id/validate', authorize('execution:execute', 'execution:manage'), auditLog('UPDATE', 'AutomationScript'), asyncHandler(c.validate));
 router.patch('/automation-scripts/:id/review', authorize('testcase:approve'), auditLog('APPROVE', 'AutomationScript'), asyncHandler(c.reviewScript));
-router.post('/automation-scripts/:id/trial', authorize('testcase:approve'), asyncHandler(ops.createTrial));
+router.post('/automation-scripts/:id/trial', authorize('execution:execute', 'execution:manage'), asyncHandler(ops.createTrial));
 router.patch('/automation-scripts/:id/archive', authorize('execution:manage'), auditLog('UPDATE', 'AutomationScript'), asyncHandler(c.archiveScript));
 router.patch('/automation-scripts/:id/restore', authorize('execution:manage'), auditLog('UPDATE', 'AutomationScript'), asyncHandler(c.restoreScript));
 router.get('/test-environments', authorize('execution:execute', 'execution:manage'), asyncHandler(c.listEnvironments));

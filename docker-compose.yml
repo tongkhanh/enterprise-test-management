@@ -92,6 +92,10 @@ services:
         condition: service_healthy
       playwright-runner-image:
         condition: service_completed_successfully
+      cypress-live-runner-image:
+        condition: service_completed_successfully
+      selenium-live-browser-image:
+        condition: service_completed_successfully
     volumes:
       - etms-storage:/app/storage
       - /var/run/docker.sock:/var/run/docker.sock
@@ -103,6 +107,22 @@ services:
       context: .
       target: playwright-runner
     command: node -e "process.exit(0)"
+    restart: "no"
+
+  cypress-live-runner-image:
+    image: etms-cypress-live:local
+    build:
+      context: .
+      target: cypress-live-runner
+    entrypoint: ["/bin/true"]
+    restart: "no"
+
+  selenium-live-browser-image:
+    image: etms-selenium-live:local
+    build:
+      context: .
+      target: selenium-live-browser
+    entrypoint: ["/bin/true"]
     restart: "no"
 
   integration-worker:
