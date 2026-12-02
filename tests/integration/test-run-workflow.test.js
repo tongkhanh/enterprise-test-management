@@ -138,6 +138,8 @@ test('a Test Run records manual results and runs the reviewed script while retai
       await request(`/automation-scripts/${id}/review`, 'PATCH', { status: 'Approved' });
     };
     await approveAfterTrial(generated._id);
+    const runBeforeExecution = await request(`/test-runs/${auto._id}`);
+    assert.equal(runBeforeExecution.scripts.find((script) => script._id === generated._id)?.status, 'Approved');
     assert.equal((await request(`/test-executions/${execution._id}/automation-preflight?scriptId=${generated._id}`)).ready, true);
     const queued = await request(`/test-executions/${execution._id}/auto`, 'POST', { scriptId: generated._id }, 202);
     automationRunId = queued._id;
