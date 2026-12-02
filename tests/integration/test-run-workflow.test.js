@@ -89,14 +89,15 @@ test('a Test Run records manual results and runs the reviewed script while retai
     const environment = await m.TestEnvironment.create({ project: project._id, name: 'Test staging', targetUrl: url, status: 'Ready', autoAnalyze: false, createdBy: owner._id });
     const profile = await m.SystemProfile.create({ project: project._id, name: 'Login', mode: 'SystemProfile', environment: environment._id, createdBy: owner._id });
     const suite = await m.TestSuite.create({ project: project._id, name: 'Login Suite', createdBy: owner._id });
-    const testCase = await m.TestCase.create({ title: 'Alternate login', type: 'Automated', status: 'Approved', testSuite: suite._id, createdBy: owner._id, e2e: { systemProfile: profile._id }, testSteps: [{ stepNumber: 1, action: 'Choose alternate login', expectedResult: 'Alternate login completed', automationAction: 'manual' }] });
+    const functionalGroup = 'Alternate authentication';
+    const testCase = await m.TestCase.create({ title: 'Alternate login', functionalGroup, type: 'Automated', status: 'Approved', testSuite: suite._id, createdBy: owner._id, e2e: { systemProfile: profile._id }, testSteps: [{ stepNumber: 1, action: 'Choose alternate login', expectedResult: 'Alternate login completed', automationAction: 'manual' }] });
     const exportResponse = await fetch(base + '/test-cases/export', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ testCaseIds: [testCase._id] }) });
     assert.equal(exportResponse.status, 200);
     const ExcelJS = require('exceljs');
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(Buffer.from(await exportResponse.arrayBuffer()));
-    const exportedCases = workbook.getWorksheet('Login Suite');
-    assert.ok(exportedCases, 'The workbook should group the exported case by its Project test suite.');
+    const exportedCases = workbook.getWorksheet(functionalGroup);
+    assert.ok(exportedCases, 'The workbook should group the exported case by its functional group.');
     const storedTestCase = await m.TestCase.findById(testCase._id);
     assert.match(String(exportedCases.getCell('A2').value), /^TC-/);
     assert.ok(workbook.getWorksheet('Summary & Coverage'));

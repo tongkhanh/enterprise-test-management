@@ -48,8 +48,10 @@ test('reports distinguish execution modes and retries, and exports resolve the c
     const environment = await m.TestEnvironment.create({ project: project._id, name: 'Current staging', status: 'Ready', targetUrl: url, createdBy: owner._id });
     const profile = await m.SystemProfile.create({ project: project._id, name: 'Login scope', mode: 'SystemProfile', environment: environment._id, baseUrl: oldUrl, createdBy: owner._id });
     const suite = await m.TestSuite.create({ project: project._id, name: 'Login suite', systemProfile: profile._id, createdBy: owner._id });
+    const functionalGroup = 'Login scenarios';
     const cases = await m.TestCase.insertMany(['Login succeeds', 'Incorrect password'].map((title, index) => ({
       testCaseId: `TC-LOGIN-${index + 1}`, title, type: 'Automated', status: 'Approved',
+      functionalGroup,
       testSuite: suite._id, targetUrl: oldUrl, createdBy: owner._id, e2e: { systemProfile: profile._id },
       testSteps: [{ stepNumber: 1, action: 'Check login', expectedResult: 'Expected login outcome' }],
     })));
@@ -99,10 +101,10 @@ test('reports distinguish execution modes and retries, and exports resolve the c
     assert.ok(batch.getWorksheet('Steps'));
     assert.ok(batch.getWorksheet('Test Data'));
     assert.ok(batch.getWorksheet('Traceability'));
-    assert.equal(batch.getWorksheet('Login suite').getCell('N2').value, url);
-    assert.equal(batch.getWorksheet('Login suite').getCell('N3').value, url);
+    assert.equal(batch.getWorksheet(functionalGroup).getCell('N2').value, url);
+    assert.equal(batch.getWorksheet(functionalGroup).getCell('N3').value, url);
     const single = await readWorkbook(`/e2e-artifacts/test-case/${cases[0]._id}/export?format=xlsx`, 'GET');
-    assert.equal(single.getWorksheet('Login suite').getCell('N2').value, url);
+    assert.equal(single.getWorksheet(functionalGroup).getCell('N2').value, url);
     assert.equal((await m.TestCase.findById(cases[0]._id)).targetUrl, oldUrl);
     assert.equal((await m.TestCase.findById(cases[0]._id)).status, 'Approved');
 
@@ -119,8 +121,8 @@ test('reports distinguish execution modes and retries, and exports resolve the c
     await m.AutomationResult.updateOne({ _id: previous._id }, { targetUrl: oldUrl });
     await m.TestEnvironment.updateOne({ _id: environment._id }, { status: 'Stopped' });
     const stopped = await readWorkbook('/test-cases/export', 'POST', { testCaseIds: cases.map((item) => item._id) });
-    assert.equal(stopped.getWorksheet('Login suite').getCell('N2').value, '');
-    assert.equal(stopped.getWorksheet('Login suite').getCell('N3').value, '');
+    assert.equal(stopped.getWorksheet(functionalGroup).getCell('N2').value, '');
+    assert.equal(stopped.getWorksheet(functionalGroup).getCell('N3').value, '');
     const historical = await request(`/test-runs/${run._id}/reports/suggest`, 'POST', {}, 201);
     assert.ok(historical.environment.includes(url));
     assert.ok(!historical.environment.includes(oldUrl));
