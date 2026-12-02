@@ -240,7 +240,7 @@ export default function TestRunExecutionPanel({ runId, project, profile, onBindE
         {!reviewOnly && <Button asChild variant="ghost"><Link to={`/results?project=${project}&run=${runId}`}>Kết quả & Triage</Link></Button>}
       </header>
 
-      <div className="grid min-h-[36rem] lg:max-h-[calc(100vh-11rem)] lg:grid-cols-[18rem_minmax(0,1fr)]">
+      <div className="grid min-h-[36rem] lg:h-[calc(100vh-11rem)] lg:grid-cols-[18rem_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
         <aside className="flex min-h-0 flex-col border-b border-slate-300 bg-slate-100 dark:border-slate-700 dark:bg-slate-900 lg:border-b-0 lg:border-r">
           <div className="space-y-3 border-b border-slate-300 bg-slate-200/70 p-3 dark:border-slate-700 dark:bg-slate-800/80">
             <Input aria-label="Tìm Test Case" placeholder="Tìm theo tên hoặc mã case" value={search} onChange={(event) => setSearch(event.target.value)} />

@@ -585,7 +585,7 @@ const getRun = async (req, res) => {
   }));
   const scripts = await AutomationScript.find({
     project: run.testPlan.project, status: 'Approved', archivedAt: null, testCase: { $in: executions.flatMap((execution) => execution.testCase ? [execution.testCase._id] : []) },
-  }).select('testCase engine filename revision runtimeUrl sourceCaseUpdatedAt approvedAt').sort({ revision: -1, approvedAt: -1 }).lean();
+  }).select('testCase engine filename revision status runtimeUrl sourceCaseUpdatedAt approvedAt').sort({ revision: -1, approvedAt: -1 }).lean();
   const automationJobs = await AutomationResult.find({ testRun: run._id })
     .select('suiteName status progress testCase testExecution duration artifacts failureAnalysis triage startedAt createdAt completedAt')
     .sort('createdAt');
