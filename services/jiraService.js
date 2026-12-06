@@ -94,13 +94,7 @@ async function createMetadata(config, endpoint, key) {
   throw new Error('Jira metadata vượt quá số trang được hỗ trợ.');
 }
 
-async function jiraSeverityField(config, severity) {
-  const endpoint = `/rest/api/3/issue/createmeta/${encodeURIComponent(config.projectKey)}/issuetypes`;
-  const types = await createMetadata(config, endpoint, 'issueTypes');
-  const type = types.find((item) => item.name === config.issueType);
-  if (!type?.id) return {};
-
-  const fields = await createMetadata(config, `${endpoint}/${encodeURIComponent(type.id)}`, 'fields');
+function mapJiraSeverityField(fields, severity) {
   const matching = fields.filter((field) => field.name?.trim().toLowerCase() === 'severity'
     && /^customfield_\d+$/.test(field.fieldId || field.key || ''));
   if (!matching.length) return {};
@@ -111,6 +105,16 @@ async function jiraSeverityField(config, severity) {
     throw new Error('Trường Severity hoặc giá trị tương ứng chưa được cấu hình.');
   }
   return { [field.fieldId || field.key]: { id: String(option.id) } };
+}
+
+async function jiraSeverityField(config, severity) {
+  const endpoint = `/rest/api/3/issue/createmeta/${encodeURIComponent(config.projectKey)}/issuetypes`;
+  const types = await createMetadata(config, endpoint, 'issueTypes');
+  const type = types.find((item) => item.name === config.issueType);
+  if (!type?.id) return {};
+
+  const fields = await createMetadata(config, `${endpoint}/${encodeURIComponent(type.id)}`, 'fields');
+  return mapJiraSeverityField(fields, severity);
 }
 
 const uploadAttachments = async (config, issueKey, attachments = []) => {
@@ -184,4 +188,4 @@ const createJiraBug = async ({ project, initiatedBy, summary, rootCause, rootCau
   }
 };
 
-module.exports = { getJiraStatus, createJiraBug, _test: { adfDocument } };
+module.exports = { getJiraStatus, createJiraBug, mapJiraSeverityField, _test: { adfDocument } };

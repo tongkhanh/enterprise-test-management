@@ -4,7 +4,7 @@ import { api, executionApi } from '@/api/client';
 import { useAuthStore } from '@/store/authStore';
 import { Button, Input, Select } from '@/components/ui';
 
-export default function RemoteManualBrowser({ executionId, onEvidence, recordingPath, onRecorded, onCancelRecording }) {
+export default function RemoteManualBrowser({ executionId, onEvidence, recordingPath, recordingEngine, onRecordingCode, onRecorded, onCancelRecording }) {
   const canvas = useRef(null); const stream = useRef(null); const pending = useRef([]); const timer = useRef(null); const sending = useRef(false);
   const alive = useRef(false); const lastMove = useRef(0); const generation = useRef(0);
   const control = useRef(null); const acknowledgement = useRef(null); const sequence = useRef(0);
@@ -85,6 +85,7 @@ export default function RemoteManualBrowser({ executionId, onEvidence, recording
             image.src = `data:image/jpeg;base64,${data.data}`;
           }
           if (type === 'notice') setMessage(data.message);
+          if (type === 'recording-code' && recordingPath) onRecordingCode?.(data.code);
           if (type === 'dialog') { setDialog(data); setDialogText(data.defaultValue || ''); }
           if (type === 'ended') { setPhase('ended'); setMessage(data.message); return; }
         }
@@ -107,7 +108,7 @@ export default function RemoteManualBrowser({ executionId, onEvidence, recording
         await flush();
         if (sending.current) await new Promise(resolve => setTimeout(resolve, 30));
       }
-      const response = await api.post(recordingPath + '/finish', {}, { timeout: 75000 });
+      const response = await api.post(recordingPath + '/finish', { engine: recordingEngine }, { timeout: 75000 });
       stream.current?.abort();
       onRecorded(response.data.data);
     } catch (error) { toast.error(error.message); }

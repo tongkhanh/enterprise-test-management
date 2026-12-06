@@ -32,4 +32,4 @@ jobs:
       - run: npm run frontend:build
       - run: npx playwright install --with-deps chromium
       - run: node frontend/check-workflow-retest.mjs
-      - run: npm run test:integration
+      - run: xvfb-run -a npm run test:integration

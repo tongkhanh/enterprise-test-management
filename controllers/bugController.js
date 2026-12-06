@@ -74,7 +74,7 @@ const updateBug = async (req, res) => {
   if (bug.assignedTo && String(bug.assignedTo) !== previousAssignee && String(bug.assignedTo) !== String(req.user._id)) {
     await Notification.create({ type: 'BugAssigned', title: 'Bạn được giao xử lý bug', message: `Bug “${bug.title}” đã được giao cho bạn.`, recipient: bug.assignedTo, sender: req.user._id, relatedEntity: { entityType: 'Bug', entityId: bug._id }, link: `/bug-track.html?bug=${bug._id}` });
   }
-  if (bug.externalIssue?.provider === 'Jira') await require('../services/integrationSyncService').enqueueJiraBugSync({ bugId: bug._id, comment: req.body.statusComment, userId: req.user._id });
+  if (bug.externalIssue?.provider === 'Jira') await require('../services/integrationSyncService').enqueueJiraBugSync({ bugId: bug._id, comment: req.body.statusComment, userId: req.user._id, syncSeverity: req.body.severity !== undefined });
   send(res, bug);
 };
 

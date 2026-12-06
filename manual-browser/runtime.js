@@ -6,6 +6,7 @@ const { tmpdir } = require('node:os');
 const { chromium } = require('playwright');
 const { validateInput, writeEvent } = require('./protocol');
 const { validateBrowserUrl } = require('./urlPolicy');
+const { sanitizeRecording } = require('./codegen');
 
 const WIDTH = 1440; const HEIGHT = 900;
 async function createRuntime({ token, targetUrl, recording = false, launch = () => chromium.launch({ headless: false }), validateUrl = validateBrowserUrl, idleMs = 15 * 60 * 1000, maxMs = 2 * 60 * 60 * 1000, onExpired = () => {} }) {
@@ -32,6 +33,31 @@ async function createRuntime({ token, targetUrl, recording = false, launch = () 
   const broadcast = (type, data) => viewers.forEach((res) => writeEvent(res, type, data));
   const metadata = () => ({ url: current?.url() || '', navigation: navigation.get(current) || 'loading', tabs: [...pages].map(([id, page]) => ({ id, url: page.url(), active: page === current })), width: WIDTH, height: HEIGHT, lastActivity, idleMs });
   const sendMetadata = () => broadcast('state', metadata());
+  let previewStamp;
+  let previewCode = '';
+  let readingPreview = false;
+  async function updateRecordingPreview() {
+    if (!viewers.size || readingPreview || stoppedRecording) return;
+    readingPreview = true;
+    try {
+      const stat = await fs.stat(recordingPath);
+      const stamp = `${stat.mtimeMs}:${stat.size}`;
+      if (stamp === previewStamp) return;
+      previewStamp = stamp;
+      const code = stat.size <= 500000
+        ? sanitizeRecording(await fs.readFile(recordingPath, 'utf8'), targetUrl, { preview: true })
+        : '';
+      if (code !== previewCode) {
+        previewCode = code;
+        broadcast('recording-code', { code });
+      }
+    } catch {
+      // Keep the last sanitized snapshot when Playwright is writing a new one.
+    } finally {
+      readingPreview = false;
+    }
+  }
+  const previewTimer = recording && setInterval(updateRecordingPreview, 250);
   function navigate(page, operation) {
     navigation.set(page, 'loading'); sendMetadata();
     operation().then(() => { navigation.set(page, 'ready'); sendMetadata(); }).catch(() => { navigation.set(page, 'error'); sendMetadata(); });
@@ -82,6 +108,7 @@ async function createRuntime({ token, targetUrl, recording = false, launch = () 
 
   async function close() {
     if (ended) return; ended = true; clearInterval(watchdog);
+    clearInterval(previewTimer);
     broadcast('ended', { message: 'Phiên trình duyệt đã kết thúc.' });
     viewers.forEach((res) => res.end()); viewers.clear();
     await browser.close().catch(() => {});
@@ -138,7 +165,6 @@ async function createRuntime({ token, targetUrl, recording = false, launch = () 
           await inputQueue.catch(() => {});
           await browser.close();
           try {
-            const { sanitizeRecording } = require('./codegen');
             if ((await fs.stat(recordingPath)).size > 500000) throw new Error('Bản ghi quá lớn.');
             return { code: sanitizeRecording(await fs.readFile(recordingPath, 'utf8'), targetUrl) };
           } finally {
@@ -153,6 +179,7 @@ async function createRuntime({ token, targetUrl, recording = false, launch = () 
         if (viewers.size >= 2) { res.writeHead(409); return res.end(); }
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' }); res.flushHeaders(); viewers.add(res);
         writeEvent(res, 'state', metadata());
+        if (previewCode) writeEvent(res, 'recording-code', { code: previewCode });
         if (latestFrame) writeEvent(res, 'frame', latestFrame);
         if (dialog) writeEvent(res, 'dialog', { type: dialog.type(), message: dialog.message(), defaultValue: dialog.defaultValue() });
         const pulse = setInterval(() => { if (!res.destroyed) res.write(': heartbeat\n\n'); }, 15000);

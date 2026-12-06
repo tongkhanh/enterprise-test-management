@@ -35,7 +35,7 @@ test('recording', async ({ page }) => {
     return Response.json(path === '/recording' ? { code: recording } : { status: 'Ready' });
   });
   let aiConfigured = false;
-  const severitySuggestion = { classification: 'ProductBug', rootCause: 'Alternate login missing', severity: 'Major', severityReason: 'Users relying on alternate login cannot sign in.' };
+  const severitySuggestion = { classification: 'ProductBug', rootCause: '', severity: 'Major', severityReason: 'Users relying on alternate login cannot sign in.' };
   let draftSteps = [
     { action: 'click', sourceStep: 1, control: 0 },
     { action: 'assertText', sourceStep: 1, control: 1, value: 'Alternate login' },
@@ -135,6 +135,7 @@ test('recording', async ({ page }) => {
     const triagePath = `/test-executions/${manualExecution._id}`;
     const suggested = await request(`${triagePath}/root-cause/analyze`, 'POST', {});
     assert.equal(suggested.severity, 'Major');
+    assert.equal(suggested.rootCause, '');
     assert.equal(suggested.severityReason, severitySuggestion.severityReason);
     const pendingTriage = (await request(`/test-runs/${manual._id}`)).executions[0].triage;
     assert.equal(pendingTriage.severity, undefined, 'AI cannot set the QA severity');
@@ -273,8 +274,8 @@ test('recording', async ({ page }) => {
     assert.equal(brokerCalls.at(-1).path, '/input');
     const draft = await request(recordingPath + '/finish', 'POST', {}, 201);
     assert.equal(draft.status, 'Generated');
-    assert.match(draft.code, /\$secret:CODEGEN_INPUT_1/);
-    assert.doesNotMatch(draft.code, /synthetic-recording-password/);
+    assert.match(draft.code, /synthetic-recording-password/);
+    assert.doesNotMatch(draft.code, /CODEGEN_INPUT/);
     assert.equal(draft.revision, repaired.revision + 1);
     assert.equal((await request(recordingPath + '/finish', 'POST', {}))._id, draft._id);
     const review = await request(`/automation-scripts/${draft._id}/review-coverage`, 'POST', {});

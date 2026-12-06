@@ -14,30 +14,17 @@ import ScriptCoverageReview from './ScriptCoverageReview'
 import AutomationRunHistory from './AutomationRunHistory'
 import AutomationCodeEditor from './AutomationCodeEditor'
 import ScriptStatus from './ScriptStatus'
-import AutomationPreparation from './AutomationPreparation'
 import { effectiveScriptSuite, groupScriptRevisions, scriptMatchesCase, scriptMatchesEnvironment } from './scriptSelection'
 
 const statusTone = { Ready: 'green', Failed: 'red', Provisioning: 'amber', Stopped: 'slate', Draft: 'blue' }
 const environmentStatusLabel = { Ready: 'Sẵn sàng', Failed: 'Kết nối lỗi', Provisioning: 'Đang kiểm tra', Stopped: 'Đã dừng', Draft: 'Bản nháp' }
 const environmentStageLabel = { Local: 'Máy cá nhân', Development: 'Phát triển', Staging: 'Kiểm thử', Production: 'Thực tế' }
-const engines = ['Playwright', 'Selenium', 'Cypress']
+const engines = ['Playwright', 'Selenium']
 const missingInformationCodes = new Set(['NEEDS_INPUT', 'TARGET_URL_MISSING', 'STEPS_MISSING', 'MANUAL_STEP', 'LOCATOR_MISSING', 'MANUAL_TODO', 'TODO_INCOMPLETE', 'ASSERTION_MISSING', 'SCENARIO_NOT_COVERED'])
 const runStatusLabel = { Queued: 'Đang chờ', Preparing: 'Đang chuẩn bị', Running: 'Đang chạy', Collecting: 'Đang thu thập kết quả', Passed: 'Passed', Failed: 'Failed', Error: 'Automation Error', Skipped: 'Skipped', Cancelled: 'Đã hủy' }
 
-async function processCaseBatches(payload, operation) {
-  const items = []
-  const size = Object.values(payload.preparation?.cases || {}).some((item) => item.image) ? 4 : 20;
-  for (let offset = 0; offset < payload.testCases.length; offset += size) {
-    const testCases = payload.testCases.slice(offset, offset + size);
-    const cases = Object.fromEntries(testCases.filter((id) => payload.preparation?.cases?.[id]).map((id) => [id, payload.preparation.cases[id]]));
-    items.push(...(await operation({ ...payload, testCases, preparation: { ...payload.preparation, cases } })).items);
-  }
-  const succeeded = items.filter((item) => item.ok).length
-  return { items, summary: { total: items.length, succeeded, failed: items.length - succeeded } }
-}
-
 function scriptReadiness(item) {
-  if (!item) return { key: 'missing', label: 'Chưa có script', tone: 'amber', hint: 'Chọn Test Case rồi bấm Sinh script' }
+  if (!item) return { key: 'missing', label: 'Chưa có script', tone: 'amber', hint: 'Chọn Test Case rồi bấm Ghi thao tác' }
   if (!['Approved', 'Active'].includes(item.testCase?.status)) return { key: 'case-inactive', label: 'Test Case chưa duyệt', tone: 'amber', hint: 'Cần duyệt hoặc kích hoạt lại Test Case trước khi chạy script' }
   const stale = !scriptMatchesCase(item, item.testCase)
   if (stale) return { key: 'stale', label: 'Cần sinh lại', tone: 'red', hint: 'Test Case đã thay đổi sau lần duyệt script' }
@@ -83,12 +70,11 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
   const [environment, setEnvironment] = useState({ name: '', stage: 'Staging', targetUrl: '', healthCheckPath: '', healthExpectedStatus: 200, healthExpectedText: '', integration: '', repository: '', ref: '', commitSha: '', pullRequest: '', runtimeFile: 'Dockerfile', containerPort: 3000, expiresInHours: 8, autoRetest: false })
   const [scriptForm, setScriptForm] = useState({ testCase: search.get('testCase') || '', engine: 'Playwright', environment: '' })
   const [recordingPath, setRecordingPath] = useState('')
+  const [recordingCode, setRecordingCode] = useState('')
   const [selectedCases, setSelectedCases] = useState([])
   const [suiteSelection, setSelectedSuite] = useState('')
-  const [preparation, setPreparation] = useState({ systemProfile: '', cases: {} })
   const appliedRequestedCase = useRef(null)
   const autoSelectedCase = useRef(null)
-  const [generationSummary, setGenerationSummary] = useState(null)
   const [batchOptions, setBatchOptions] = useState({ browsers: ['chromium'] })
   const [preview, setPreview] = useState(null)
   const [editorDirty, setEditorDirty] = useState(false)
@@ -118,7 +104,7 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
   if (returnProfile || search.get('profile')) runParams.set('profile', returnProfile || search.get('profile'))
   const activeProjectData = (projects.data || []).find((item) => item._id === activeProject)
   const canManage = ['Owner', 'QA_Manager'].includes(activeProjectData?.currentRole)
-  useEffect(() => { autoSelectedCase.current = null; setSelectedCases([]); setSelectedSuite(''); setPreparation({ systemProfile: '', cases: {} }); setGenerationSummary(null); setScriptForm((current) => ({ ...current, environment: '' })); setBatchOptions({ browsers: ['chromium'] }) }, [activeProject, returnRun])
+  useEffect(() => { autoSelectedCase.current = null; setSelectedCases([]); setSelectedSuite(''); setScriptForm((current) => ({ ...current, environment: '' })); setBatchOptions({ browsers: ['chromium'] }) }, [activeProject, returnRun])
   const integrations = useQuery({ queryKey: ['integrations', activeProject], queryFn: () => workspaceApi.integrations(activeProject), enabled: Boolean(activeProject) })
   const githubConnections = useMemo(() => (integrations.data || []).filter((x) => x.provider === 'GitHub'), [integrations.data])
   const github = useMemo(() => githubConnections.filter((x) => x.status === 'Connected'), [githubConnections])
@@ -140,9 +126,7 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
     : undefined
   useEffect(() => {
     if (requestedReadyEnvironment) {
-      setScriptForm((current) => ({ ...current, environment: requestedReadyEnvironment }))
-      setPreparation({ systemProfile: '', cases: {} })
-    }
+      setScriptForm((current) => ({ ...current, environment: requestedReadyEnvironment }))    }
   }, [requestedReadyEnvironment])
   useEffect(() => {
     setScriptForm((current) => {
@@ -210,26 +194,12 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
   const provision = useMutation({ mutationFn: automationLabApi.provision, onMutate: (id) => { const item = (envs.data || []).find((entry) => entry._id === id); if (item) setSelectedEnv(item) }, onSuccess: (_value, id) => { const item = (envs.data || []).find((entry) => entry._id === id); toast.success(item?.kind === 'StaticUrl' ? 'Đang kiểm tra kết nối website' : 'Đang dựng và kiểm tra môi trường'); qc.invalidateQueries({ queryKey: ['test-environments', activeProject] }); qc.invalidateQueries({ queryKey: ['environment-builds', id] }) }, onError: (e) => toast.error(e.message) })
   const cancelBuild = useMutation({ mutationFn: (buildId) => automationLabApi.cancelEnvironmentBuild(selectedEnv._id, buildId), onSuccess: () => { qc.invalidateQueries({ queryKey: ['test-environments', activeProject] }); qc.invalidateQueries({ queryKey: ['environment-builds', selectedEnv?._id] }); toast.success('Đã yêu cầu dừng build') }, onError: (e) => toast.error(e.message) })
   const stop = useMutation({ mutationFn: automationLabApi.stop, onSuccess: () => qc.invalidateQueries({ queryKey: ['test-environments', activeProject] }), onError: (e) => toast.error(e.message) })
-  const inputPayload = { project: activeProject, testCases: selectedCases, engine: scriptForm.engine, environment: scriptForm.environment, preparation, manualOnly: true }
-  const inputKey = JSON.stringify(inputPayload)
-  const checkInputs = useMutation({
-    mutationFn: ({ payload }) => processCaseBatches(payload, automationLabApi.checkScriptInputs),
-    onError: (error) => toast.error(error.message),
-  })
-  const checks = checkInputs.variables?.key === inputKey
-    ? Object.fromEntries((checkInputs.data?.items || []).map((item) => [item.testCase, item]))
-    : {}
-  const readyToGenerate = selectedCases;
   const generationEnvironment = readyEnvironments.find((item) => item._id === scriptForm.environment)
-  const generationBlocker = !selectedSuite ? 'Chọn Test Suite để bắt đầu.'
-    : !generationEnvironment ? 'Chọn môi trường sẵn sàng để sinh script.'
-      : !readyToGenerate.length ? 'Chọn ít nhất một Test Case bên dưới.' : ''
   const exportSuite = useMutation({
     mutationFn: () => automationLabApi.exportSuite(selectedSuite, selectedLatestScripts.map((script) => script._id)),
     onSuccess: (result) => saveBlob(result, 'automation-suite.zip'),
     onError: (error) => toast.error(error.message),
   });
-  const bulkGenerate = useMutation({ mutationFn: () => processCaseBatches({ ...inputPayload, testCases: readyToGenerate }, automationLabApi.generateScriptsBulk), onMutate: () => setGenerationSummary(null), onSuccess: (value) => { const created = value.items.filter((item) => item.ok).map((item) => item.value); const ready = created.filter((item) => item.status === 'Validated').length; const needsInput = created.filter((item) => (item.validation || []).some((issue) => issue.level === 'error' && missingInformationCodes.has(issue.code))).length; const needsRepair = created.length - ready - needsInput; setGenerationSummary({ total: value.summary.total, ready, needsInput, needsRepair, failed: value.summary.failed, errors: value.items.filter((item) => !item.ok).map((item) => ({ title: scriptCases.find((testCase) => String(testCase._id) === String(item.testCase))?.title || 'Test Case', message: item.error })) }); qc.invalidateQueries({ queryKey: ['automation-scripts', activeProject] }); const currentCaseId = String(preview?.testCase?._id || preview?.testCase || ''); const nextPreview = created.find((item) => String(item.testCase?._id || item.testCase) === currentCaseId) || created[0]; if (nextPreview) { setPreview(nextPreview); setEditorDirty(false) } else if (value.summary.failed) { setPreview(null); setEditorDirty(false) } if (created.length) toast.success(ready ? `${ready} script đã sinh, cần chạy thử` : 'Đã tạo bản nháp; cần bổ sung thông tin trước khi duyệt'); if (value.summary.failed) toast.error(value.items.find((item) => !item.ok)?.error || `${value.summary.failed} Test Case không thể xử lý`) }, onError: (e) => toast.error(e.message) })
   const bulkValidate = useMutation({ mutationFn: () => automationLabApi.validateScriptsBulk({ project: activeProject, scripts: selectedLatestScripts.filter((item) => item.status !== 'Approved').map((item) => item._id) }), onSuccess: (value) => { qc.invalidateQueries({ queryKey: ['automation-scripts', activeProject] }); toast.success(`Đã validate ${value.summary.succeeded}/${value.summary.total} script`) }, onError: (e) => toast.error(e.message) })
   const bulkReview = useMutation({ mutationFn: () => automationLabApi.reviewScriptsBulk({ project: activeProject, scripts: reviewedCandidates.map((item) => item._id), status: 'Approved', reviewNote: 'Đã validate và duyệt theo lô.' }), onSuccess: (value) => { qc.invalidateQueries({ queryKey: ['automation-scripts', activeProject] }); toast.success(`Đã duyệt ${value.summary.succeeded}/${value.summary.total} script`) }, onError: (e) => toast.error(e.message) })
   const createBatch = useMutation({ mutationFn: () => automationLabApi.createBatch({ project: activeProject, scripts: approvableSelected.map((item) => item._id), environment: runEnvironment, matrix: batchOptions.browsers.map((browser) => ({ browser })) }), onSuccess: (value) => { setCurrentGroupId(value.groupId || ''); if (value.runs?.[0]) { openRun(value.runs[0]); qc.setQueryData(['automation-job', 'multi', value.runs[0]._id], value.runs[0]); setLiveAutoOpenId(value.runs[0]._id) } qc.invalidateQueries({ queryKey: ['automation-runs', activeProject] }); toast.success(`Đã xếp hàng ${value.runs?.length || 0} lượt chạy trên web`) }, onError: (e) => toast.error(e.message) })
@@ -259,8 +229,8 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
   const runTest = useMutation({ mutationFn: () => automationLabApi.createRun({ script: previewRunnable._id, environment: runEnvironment, live: true }), onSuccess: (value) => showQueuedRun(value, 'Đã xếp hàng; đang mở trình duyệt runner'), onError: (e) => toast.error(e.message) })
   const rerunJob = useMutation({ mutationFn: () => automationLabApi.createRun({ script: job.data.script?._id || job.data.script, environment: job.data.environment?._id || job.data.environment, live: true }), onSuccess: (value) => showQueuedRun(value, 'Đã tạo lượt chạy mới; đang mở trình duyệt runner'), onError: (error) => toast.error(error.message) })
   const download = async (item) => { try { saveBlob(await automationLabApi.downloadScript(item._id), item.filename) } catch (e) { toast.error(e.message) } }
-  const saveSecret = useMutation({ mutationFn: () => automationLabApi.upsertEnvironmentSecret(selectedEnv._id, secret), onSuccess: () => { setSecret({ name: '', value: '' }); checkInputs.reset(); qc.invalidateQueries({ queryKey: ['environment-secrets', selectedEnv?._id] }); toast.success('Đã mã hoá và lưu secret') }, onError: (e) => toast.error(e.message) })
-  const deleteSecret = useMutation({ mutationFn: (id) => automationLabApi.deleteEnvironmentSecret(selectedEnv._id, id), onSuccess: () => { qc.invalidateQueries({ queryKey: ['environment-secrets', selectedEnv?._id] }); checkInputs.reset(); toast.success('Đã xóa secret') }, onError: (e) => toast.error(e.message) })
+  const saveSecret = useMutation({ mutationFn: () => automationLabApi.upsertEnvironmentSecret(selectedEnv._id, secret), onSuccess: () => { setSecret({ name: '', value: '' }); qc.invalidateQueries({ queryKey: ['environment-secrets', selectedEnv?._id] }); toast.success('Đã mã hoá và lưu secret') }, onError: (e) => toast.error(e.message) })
+  const deleteSecret = useMutation({ mutationFn: (id) => automationLabApi.deleteEnvironmentSecret(selectedEnv._id, id), onSuccess: () => { qc.invalidateQueries({ queryKey: ['environment-secrets', selectedEnv?._id] }); toast.success('Đã xóa secret') }, onError: (e) => toast.error(e.message) })
   const cancelRun = useMutation({ mutationFn: () => automationLabApi.cancelRun(jobId), onSuccess: () => { qc.invalidateQueries({ queryKey: ['automation-job', jobMode, jobId] }); toast.success('Đã yêu cầu dừng automation') }, onError: (e) => toast.error(e.message) })
   const verifyGitHub = useMutation({ mutationFn: (id) => workspaceApi.testIntegration(id), onSuccess: () => { qc.invalidateQueries({ queryKey: ['integrations', activeProject] }); toast.success('Kết nối GitHub đã được xác thực. Bạn có thể chọn repository.') }, onError: (e) => { qc.invalidateQueries({ queryKey: ['integrations', activeProject] }); toast.error(e.message) } })
 
@@ -387,7 +357,7 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
       )}
     </div></Card>}
 
-    {!embedded && ['scripts', 'runs'].includes(activeSection) && <Card className={`automation-script overflow-hidden shadow-none dark:border-slate-800 ${activeSection === 'runs' ? 'border-emerald-200' : 'border-violet-200'}`}><div className={`flex flex-wrap items-center justify-between gap-4 border-b px-5 py-4 dark:border-slate-800 ${activeSection === 'runs' ? 'border-emerald-200/70 bg-emerald-100/60 dark:bg-emerald-950/25' : 'border-violet-200/70 bg-violet-100/60 dark:bg-violet-950/25'}`}><div className="flex items-center gap-3"><span className={`grid h-10 w-10 place-items-center rounded-xl text-white shadow-sm ${activeSection === 'runs' ? 'bg-emerald-600' : 'bg-violet-600'}`}>{activeSection === 'runs' ? <Rocket className="h-5 w-5" /> : <Code2 className="h-5 w-5" />}</span><SectionTitle title={activeSection === 'runs' ? 'Chạy automation & kết quả' : 'Chuẩn bị Test Script'} description={activeSection === 'runs' ? 'Chạy script đã duyệt, theo dõi runner và xem evidence.' : 'Chọn Test Case, sinh script và kiểm tra trước khi gửi duyệt.'} /></div><div className="flex flex-wrap gap-2">{activeSection === 'scripts' && <Button asChild variant="outline"><Link to={`/test-scripts?project=${activeProject}`}>Thư viện Test Script</Link></Button>}{returnRun && <Button asChild variant="outline"><Link to={`/test-execution?${runParams}`}>Quay lại Test Run</Link></Button>}</div></div><div className="p-5">
+    {!embedded && ['scripts', 'runs'].includes(activeSection) && <Card className={`automation-script overflow-hidden shadow-none dark:border-slate-800 ${activeSection === 'runs' ? 'border-emerald-200' : 'border-violet-200'}`}><div className={`flex flex-wrap items-center justify-between gap-4 border-b px-5 py-4 dark:border-slate-800 ${activeSection === 'runs' ? 'border-emerald-200/70 bg-emerald-100/60 dark:bg-emerald-950/25' : 'border-violet-200/70 bg-violet-100/60 dark:bg-violet-950/25'}`}><div className="flex items-center gap-3"><span className={`grid h-10 w-10 place-items-center rounded-xl text-white shadow-sm ${activeSection === 'runs' ? 'bg-emerald-600' : 'bg-violet-600'}`}>{activeSection === 'runs' ? <Rocket className="h-5 w-5" /> : <Code2 className="h-5 w-5" />}</span><SectionTitle title={activeSection === 'runs' ? 'Chạy automation & kết quả' : 'Chuẩn bị Test Script'} description={activeSection === 'runs' ? 'Chạy script đã duyệt, theo dõi runner và xem evidence.' : 'Ghi thao tác, chỉnh script và kiểm tra trước khi gửi duyệt.'} /></div><div className="flex flex-wrap gap-2">{activeSection === 'scripts' && <Button asChild variant="outline"><Link to={`/test-scripts?project=${activeProject}`}>Thư viện Test Script</Link></Button>}{returnRun && <Button asChild variant="outline"><Link to={`/test-execution?${runParams}`}>Quay lại Test Run</Link></Button>}</div></div><div className="p-5">
       {activeSection === 'scripts' && <>
       <div className="overflow-hidden rounded-xl border border-indigo-200 bg-slate-50/90 dark:border-indigo-900 dark:bg-slate-950/50">
         <div className="space-y-4 border-b border-slate-200 p-4 sm:p-5 dark:border-slate-800">
@@ -402,7 +372,7 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
                 <span className="mb-1 block text-xs font-semibold">Test Suite</span>
                 <Select className="h-8 border-transparent bg-transparent font-semibold dark:bg-transparent" value={selectedSuite} disabled={!suites.length} onChange={(event) => {
                   autoSelectedCase.current = null
-                  setSelectedSuite(event.target.value); setSelectedCases([]); setPreparation({ systemProfile: '', cases: {} }); setGenerationSummary(null)
+                  setSelectedSuite(event.target.value); setSelectedCases([])
                 }}>
                   <option value="">{suites.length ? 'Chọn Test Suite' : 'Chưa có Test Suite'}</option>
                   {suites.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
@@ -415,9 +385,7 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
                 {generationEnvironment && <span className="ml-auto rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] text-emerald-900 dark:bg-emerald-900 dark:text-emerald-100">Sẵn sàng</span>}
               </span>
               <Select aria-label="Môi trường kiểm thử" className="h-8 border-transparent bg-transparent font-semibold dark:bg-transparent" value={scriptForm.environment} onChange={(event) => {
-                setScriptForm((current) => ({ ...current, environment: event.target.value }))
-                setPreparation((current) => ({ ...current, shared: undefined, cases: {} }))
-              }}>
+                setScriptForm((current) => ({ ...current, environment: event.target.value }))              }}>
                 <option value="">Chọn môi trường sẵn sàng</option>
                 {readyEnvironments.map((item) => <option key={item._id} value={item._id}>{item.name}</option>)}
               </Select>
@@ -437,7 +405,6 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
                 Phạm vi: các Test Case của Suite trong Test Run hiện tại.
                 {requestedCase && !allCasesSelected && selectedCases.length === 1 && selectedCases.includes(requestedCase) && ' Case bạn mở từ Test Run được chọn sẵn.'}
               </p>}
-              {generationBlocker && <p className="mt-1 max-w-prose text-sm text-indigo-900 dark:text-indigo-200">{generationBlocker}</p>}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <label className="flex min-h-10 items-center gap-2 rounded-lg bg-indigo-50 px-3 text-sm font-semibold dark:bg-indigo-950">
@@ -447,36 +414,13 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
                 }} />
                 Chọn tất cả{selectedSuite && selectableCaseCount > 0 ? ` ${selectableCaseCount}` : ''} Test Case
               </label>
-              {scriptForm.engine === 'Playwright'
-                ? <Button disabled={!generationEnvironment || selectedCases.length !== 1 || Boolean(recordingPath)} onClick={() => {
+              <Button disabled={!generationEnvironment || selectedCases.length !== 1 || Boolean(recordingPath)} onClick={() => {
                   if (editorDirty && !window.confirm('Bỏ các thay đổi chưa Validate?')) return
+                  setRecordingCode('')
                   setRecordingPath(`/automation-recordings/${selectedCases[0]}/${generationEnvironment._id}/${crypto.randomUUID()}`)
-                }}><Code2 className="h-4 w-4" />Ghi thao tác bằng Playwright</Button>
-                : <Button disabled={Boolean(generationBlocker) || checkInputs.isPending || bulkGenerate.isPending} onClick={() => bulkGenerate.mutate()}>
-                  <Code2 className="h-4 w-4" />{bulkGenerate.isPending ? 'Đang tạo…' : 'Tạo script từ lệnh đã khai báo'}
-                </Button>}
+                }}><Code2 className="h-4 w-4" />{scriptForm.engine === 'Playwright' ? 'Ghi thao tác bằng Playwright' : 'Ghi thao tác cho Selenium'}</Button>
             </div>
           </div>
-          {selectedSuite && generationEnvironment && selectedCases.length > 0 && <div className="overflow-hidden rounded-xl border border-indigo-200 dark:border-indigo-800">
-            <h2 className="flex items-center gap-3 bg-gradient-to-r from-indigo-700 to-violet-700 px-4 py-3 text-base font-bold text-white">
-              <Settings2 aria-hidden="true" className="h-5 w-5 shrink-0 text-indigo-100" />Chuẩn bị đầu vào cho Test Case đã chọn
-            </h2>
-            <AutomationPreparation
-              key={selectedSuite + ':' + generationEnvironment._id} project={activeProject} suite={selectedSuite}
-              environment={generationEnvironment}
-              selected={selectableScriptCases.filter((item) => selectedCases.includes(item._id))}
-              value={preparation} onChange={setPreparation} checks={checks} checking={checkInputs.isPending}
-              onObserve={async (id) => {
-                const result = await automationLabApi.checkScriptInputs({ ...inputPayload, testCases: [id], observe: true });
-                const item = result.items?.[0];
-                if (!item?.ok) throw new Error(item?.error || 'Không đọc được giao diện.');
-                return item.value.screens;
-              }}
-              onCheck={() => checkInputs.mutate({ payload: inputPayload, key: inputKey })}
-              refreshEnvironment={() => { checkInputs.reset(); qc.invalidateQueries({ queryKey: ['test-environments', activeProject] }) }}
-              openSecrets={() => { setSection('environment'); setSelectedEnv(generationEnvironment) }}
-            />
-          </div>}
           {!readyEnvironments.length && !envs.isPending && <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Chưa có môi trường sẵn sàng. Mở tab Môi trường để tạo hoặc kiểm tra lại kết nối.</p>}
         </div>
         {selectedLatestScripts.length > 0 && <div className="flex flex-wrap gap-1 border-b border-indigo-200 bg-indigo-50 px-4 py-3 text-indigo-950 dark:border-indigo-900 dark:bg-indigo-950/45 dark:text-indigo-100">
@@ -484,8 +428,6 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
             {canManage && <Button size="sm" variant="ghost" disabled={!reviewedCandidates.length || bulkReview.isPending} onClick={() => bulkReview.mutate()}><ShieldCheck className="h-3.5 w-3.5" />Duyệt ({reviewedCandidates.length})</Button>}
             <Button size="sm" variant="ghost" disabled={!selectedSuite || selectedLatestScripts.length !== selectedCases.length || exportSuite.isPending} onClick={() => exportSuite.mutate()}><Download className="h-4 w-4" />Xuất project ZIP</Button>
         </div>}
-        {bulkGenerate.isPending && <div className="border-b border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-800 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-200">Đang chuyển lệnh đã khai báo thành script và kiểm tra cú pháp.</div>}
-        {generationSummary && !bulkGenerate.isPending && <div className="flex flex-wrap gap-x-5 gap-y-1 border-b border-emerald-200 bg-emerald-50 px-4 py-3 text-xs dark:border-emerald-900 dark:bg-emerald-950/20"><span className="font-semibold">Kết quả {generationSummary.total} Test Case:</span><span className="text-emerald-700 dark:text-emerald-300">{generationSummary.ready} đã sinh · cần chạy thử</span><span className="text-amber-700 dark:text-amber-300">{generationSummary.needsInput} cần bổ sung thông tin</span>{generationSummary.needsRepair > 0 && <span className="text-red-700 dark:text-red-300">{generationSummary.needsRepair} cần sửa script</span>}{generationSummary.failed > 0 && <span className="text-red-700 dark:text-red-300">{generationSummary.failed} không thể xử lý</span>}{generationSummary.errors?.map((item, index) => <p key={index} className="w-full text-red-700 dark:text-red-300"><b>{item.title}:</b> {item.message}</p>)}</div>}
         <div className="hidden grid-cols-[44px_minmax(0,1fr)_100px_180px_56px] gap-3 border-b border-indigo-200 bg-indigo-100 px-4 py-2.5 text-xs font-bold text-indigo-950 md:grid lg:grid-cols-[44px_minmax(0,1fr)_130px_230px_80px] dark:border-indigo-900 dark:bg-indigo-950/70 dark:text-indigo-100"><span /><span>Test Case</span><span>Script hiện tại</span><span>Phê duyệt / Điều kiện chạy</span><span /></div>
         <div className="max-h-[420px] overflow-auto">
           <p className="border-b border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100"><strong>{approvedScriptCount} revision đã duyệt</strong> trong project. Nếu điều kiện chạy báo “Chưa đủ”, bấm “Vì sao? Cần làm gì?” để xem hướng xử lý.</p>
@@ -512,24 +454,31 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
       </div>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 dark:border-violet-900 dark:bg-violet-950/20"><div><p className="text-sm font-semibold">Script đã được quản lý riêng</p><p className="mt-1 text-sm text-slate-500">Sau khi Validate và duyệt, chuyển sang khu vực chạy mà không cần cuộn xuống trang.</p></div><Button disabled={!selectedCases.length} onClick={() => setSection('runs')}><Play className="h-4 w-4" />Chạy các case đã chọn</Button></div>
       {activeSection === 'scripts' && recordingPath && createPortal(
-        <div className="fixed inset-0 z-[140] flex flex-col bg-slate-950" role="dialog" aria-modal="true" aria-label="Ghi thao tác bằng Playwright">
+        <div className="fixed inset-0 z-[140] flex flex-col bg-slate-950" role="dialog" aria-modal="true" aria-label="Ghi thao tác trình duyệt">
           <header className="space-y-1 border-b border-slate-700 p-4 text-slate-100">
-            <h2 className="font-semibold">Ghi thao tác bằng Playwright</h2>
-            <p className="text-sm text-slate-300">Dùng dữ liệu kiểm thử. Dữ liệu nhập được thay bằng tham chiếu secret khi lưu. Thêm kiểm tra kết quả trong trình sửa script.</p>
+            <h2 className="font-semibold">Ghi thao tác · {scriptForm.engine}</h2>
+            <p className="text-sm text-slate-300">Giá trị nhập được lưu trực tiếp trong script. Chỉ nhập dữ liệu kiểm thử. Thêm kiểm tra kết quả trong trình sửa script.</p>
           </header>
-          <div className="min-h-0 flex-1"><RemoteManualBrowser recordingPath={recordingPath} onCancelRecording={() => setRecordingPath('')} onRecorded={(script) => {
-            setRecordingPath('')
-            setPreview(script)
-            setEditorDirty(false)
-            qc.invalidateQueries({ queryKey: ['automation-scripts', activeProject] })
-            toast.success('Đã lưu bản nháp Playwright Codegen')
-          }} /></div>
+          <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,3fr)_minmax(0,2fr)] gap-2 p-2 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:grid-rows-[minmax(0,1fr)]">
+            <RemoteManualBrowser recordingEngine={scriptForm.engine} recordingPath={recordingPath} onRecordingCode={setRecordingCode} onCancelRecording={() => setRecordingPath('')} onRecorded={(script) => {
+              setRecordingPath('')
+              setPreview(script)
+              setEditorDirty(false)
+              qc.invalidateQueries({ queryKey: ['automation-scripts', activeProject] })
+              toast.success('Đã lưu bản nháp ghi thao tác')
+            }} />
+            <AutomationCodeEditor readOnly script={{
+              filename: 'recording.spec.ts',
+              engine: 'Playwright',
+              code: recordingCode || '// Mã Playwright sẽ xuất hiện khi bạn thao tác trên website.',
+            }} />
+          </div>
         </div>, document.body)}
-      {activeSection === 'scripts' && preview && createPortal(<div className="fixed inset-0 z-[130] flex justify-end bg-slate-950/55 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-label="Chi tiết Test Script" onMouseDown={(event) => { if (event.target === event.currentTarget) closePreview() }}><div className="flex h-full w-full max-w-6xl flex-col overflow-hidden bg-white shadow-2xl dark:bg-slate-950"><header className="shrink-0 border-b border-slate-200 p-4 dark:border-slate-800"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex flex-wrap items-center gap-2"><ScriptStatus script={preview} /><Badge tone="blue">Revision {preview.revision || 1}</Badge>{editorDirty && <Badge tone="amber">Chưa Validate</Badge>}</div><h3 className="mt-2 text-lg font-bold">{preview.filename}</h3><p className="mt-1 text-sm text-slate-500">{previewReadiness.hint}</p>{preview.status === 'Validated' && <p className="mt-2 text-xs text-slate-500">Chạy thử: {trialFor(preview)?.status || 'Chưa chạy'} · Xem kết quả trong Chạy & kết quả.</p>}{preview.generationSuggestions?.length > 0 && <details className="mt-2 rounded border p-2 text-xs"><summary>Gợi ý Test Case từ ảnh</summary><ul className="list-disc pl-5">{preview.generationSuggestions.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}{preview.generationNote && <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Lần sinh này chưa tạo được bước kiểm thử: {preview.generationNote}</p>}</div><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={validateScript.isPending} onClick={() => validateScript.mutate()}><Check className="h-3.5 w-3.5" />{validateScript.isPending ? 'Đang kiểm tra…' : 'Lưu & Validate'}</Button>{preview.status === 'Validated' && <Button size="sm" variant="outline" disabled={editorDirty || trialRun.isPending} onClick={() => trialRun.mutate()}><Play className="h-3.5 w-3.5" />Chạy thử</Button>}{canManage && preview.status === 'Validated' && <Button size="sm" disabled={trialFor(preview)?.status !== 'Passed'} onClick={() => reviewScript.mutate({ status: 'Approved', reviewNote: 'Đã kiểm tra script và selector.' })}><Check className="h-3.5 w-3.5" />Duyệt script</Button>}{canManage && ['Generated', 'Validated'].includes(preview.status) && <Button size="sm" variant="outline" onClick={() => { const note = window.prompt('Lý do từ chối script:'); if (note?.trim()) reviewScript.mutate({ status: 'Rejected', reviewNote: note }) }}><X className="h-3.5 w-3.5" />Từ chối</Button>}<Button size="sm" variant="outline" onClick={async () => { try { await navigator.clipboard.writeText(preview.code); toast.success('Đã sao chép script') } catch { toast.error('Trình duyệt không cho phép sao chép. Hãy chọn nội dung thủ công.') } }}><Copy className="h-3.5 w-3.5" />Sao chép</Button><Button size="sm" variant="outline" onClick={() => download(preview)}><Download className="h-3.5 w-3.5" />Tải file</Button><Button size="sm" variant="ghost" onClick={closePreview}><X className="h-4 w-4" />Đóng</Button></div></div>{preview.reviewNote && <p className="mt-3 rounded-md bg-slate-100 p-2 text-sm dark:bg-slate-900">Nhận xét: {preview.reviewNote}</p>}{preview.validation?.length > 0 && <div className="mt-3 max-h-28 overflow-y-auto rounded-lg border border-slate-200 p-2 dark:border-slate-800">{preview.validation.map((x, i) => <p key={i} className={`mb-1 text-sm ${x.level === 'error' ? 'text-red-600' : 'text-amber-600'}`}>{x.line ? `Dòng ${x.line}` : x.stepNumber ? `Bước ${x.stepNumber}` : 'Script'}: {x.message}</p>)}</div>}{preview.engine === 'Playwright' && <ScriptCoverageReview key={preview._id + ':' + (preview.codeHash || '')} revision={preview._id} code={preview.code} dirty={editorDirty} />}</header><div className="min-h-0 flex-1 overflow-auto p-4"><AutomationCodeEditor script={preview} issues={preview.validation} onValidate={() => validateScript.mutate()} onChange={(code) => { setEditorDirty(true); setPreview({ ...preview, code, status: 'Generated' }) }} /></div></div></div>, document.body)}
+      {activeSection === 'scripts' && preview && createPortal(<div className="fixed inset-0 z-[130] flex justify-end bg-slate-950/55 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-label="Chi tiết Test Script" onMouseDown={(event) => { if (event.target === event.currentTarget) closePreview() }}><div className="flex h-full w-full max-w-6xl flex-col overflow-hidden bg-white shadow-2xl dark:bg-slate-950"><header className="shrink-0 border-b border-slate-200 p-4 dark:border-slate-800"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex flex-wrap items-center gap-2"><ScriptStatus script={preview} /><Badge tone="blue">Revision {preview.revision || 1}</Badge>{editorDirty && <Badge tone="amber">Chưa Validate</Badge>}</div><h3 className="mt-2 text-lg font-bold">{preview.filename}</h3><p className="mt-1 text-sm text-slate-500">{previewReadiness.hint}</p>{preview.status === 'Validated' && <p className="mt-2 text-xs text-slate-500">Chạy thử: {trialFor(preview)?.status || 'Chưa chạy'} · Xem kết quả trong Chạy & kết quả.</p>}{preview.generationSuggestions?.length > 0 && <details className="mt-2 rounded border p-2 text-xs"><summary>Gợi ý Test Case từ ảnh</summary><ul className="list-disc pl-5">{preview.generationSuggestions.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}{preview.generationNote && <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Lần sinh này chưa tạo được bước kiểm thử: {preview.generationNote}</p>}</div><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={validateScript.isPending} onClick={() => validateScript.mutate()}><Check className="h-3.5 w-3.5" />{validateScript.isPending ? 'Đang kiểm tra…' : 'Lưu & Validate'}</Button>{preview.status === 'Validated' && <Button size="sm" variant="outline" disabled={editorDirty || trialRun.isPending} onClick={() => trialRun.mutate()}><Play className="h-3.5 w-3.5" />Chạy thử</Button>}{canManage && preview.status === 'Validated' && <Button size="sm" disabled={trialFor(preview)?.status !== 'Passed'} onClick={() => reviewScript.mutate({ status: 'Approved', reviewNote: 'Đã kiểm tra script và selector.' })}><Check className="h-3.5 w-3.5" />Duyệt script</Button>}{canManage && ['Generated', 'Validated'].includes(preview.status) && <Button size="sm" variant="outline" onClick={() => { const note = window.prompt('Lý do từ chối script:'); if (note?.trim()) reviewScript.mutate({ status: 'Rejected', reviewNote: note }) }}><X className="h-3.5 w-3.5" />Từ chối</Button>}<Button size="sm" variant="outline" onClick={async () => { try { await navigator.clipboard.writeText(preview.code); toast.success('Đã sao chép script') } catch { toast.error('Trình duyệt không cho phép sao chép. Hãy chọn nội dung thủ công.') } }}><Copy className="h-3.5 w-3.5" />Sao chép</Button><Button size="sm" variant="outline" onClick={() => download(preview)}><Download className="h-3.5 w-3.5" />Tải file</Button><Button size="sm" variant="ghost" onClick={closePreview}><X className="h-4 w-4" />Đóng</Button></div></div>{preview.reviewNote && <p className="mt-3 rounded-md bg-slate-100 p-2 text-sm dark:bg-slate-900">Nhận xét: {preview.reviewNote}</p>}{preview.validation?.length > 0 && <div className="mt-3 max-h-28 overflow-y-auto rounded-lg border border-slate-200 p-2 dark:border-slate-800">{preview.validation.map((x, i) => <p key={i} className={`mb-1 text-sm ${x.level === 'error' ? 'text-red-600' : 'text-amber-600'}`}>{x.line ? `Dòng ${x.line}` : x.stepNumber ? `Bước ${x.stepNumber}` : 'Script'}: {x.message}</p>)}</div>}{engines.includes(preview.engine) && <ScriptCoverageReview key={preview._id + ':' + (preview.codeHash || '')} revision={preview._id} code={preview.code} dirty={editorDirty} />}</header><div className="min-h-0 flex-1 overflow-auto p-4"><AutomationCodeEditor script={preview} issues={preview.validation} onValidate={() => validateScript.mutate()} onChange={(code) => { setEditorDirty(true); setPreview({ ...preview, code, status: 'Generated' }) }} /></div></div></div>, document.body)}
       </>}
-      {activeSection === 'runs' && <><div className="overflow-hidden rounded-xl border border-emerald-200 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/20"><div className="p-4"><div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]"><Select value={runEnvironment} onChange={(e) => setRunEnvironment(e.target.value)}><option value="">Chọn môi trường sẵn sàng</option>{(envs.data || []).filter((x) => x.status === 'Ready').map((x) => <option key={x._id} value={x._id}>{x.name} · {x.targetUrl}</option>)}</Select><Button disabled={!previewRunnable || !runEnvironment || runTest.isPending} onClick={() => runTest.mutate()}><Play className="h-4 w-4" />{previewRunnable ? `Chạy ${previewRunnable.engine} · revision ${previewRunnable.revision || 1}` : 'Chọn script đã duyệt ở tab Test Script'}</Button></div><p className="mt-3 text-sm text-slate-500">Playwright, Selenium và Cypress có khung xem trình duyệt khi chạy trên web.</p><div className="mt-3 grid gap-3 rounded-lg border border-emerald-200/70 bg-white/60 p-3 md:grid-cols-2 dark:border-emerald-900 dark:bg-slate-950/20"><div className="flex flex-wrap items-center gap-3">{['chromium'].map((browser) => <label key={browser} className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={batchOptions.browsers.includes(browser)} onChange={(e) => setBatchOptions({ ...batchOptions, browsers: e.target.checked ? [...batchOptions.browsers, browser] : batchOptions.browsers.filter((item) => item !== browser) })} />{browser}</label>)}</div><Button disabled={!runEnvironment || !approvableSelected.length || !batchOptions.browsers.length || createBatch.isPending} onClick={() => createBatch.mutate()}><Workflow className="h-4 w-4" />{createBatch.isPending ? 'Đang tạo hàng đợi…' : `Chạy nhóm ${approvableSelected.length} script`}</Button></div><p className="mt-3 text-sm text-slate-600 dark:text-slate-300">Chọn Test Case tại tab <button type="button" className="font-semibold text-violet-600 hover:underline" onClick={() => setSection('scripts')}>Test Script</button>, sau đó quay lại đây để chạy theo nhóm.</p>{job.data && <div className="mt-3 flex items-center justify-between gap-3 rounded-md bg-emerald-100/60 px-3 py-2 text-sm dark:bg-emerald-950/30"><span>Job {job.data._id} · {job.data.executionTarget || 'Docker'} · {job.data.runnerMachine || 'đang chờ runner'}</span><span className="flex items-center gap-2"><Badge tone={job.data.status === 'Passed' ? 'green' : job.data.status === 'Failed' || job.data.status === 'Error' ? 'red' : 'amber'}>{job.data.status}</Badge>{['Queued', 'Preparing', 'Running', 'Collecting'].includes(job.data.status) && <Button size="sm" variant="outline" disabled={cancelRun.isPending} onClick={() => cancelRun.mutate()}><CircleStop className="h-3.5 w-3.5" />Dừng</Button>}</span></div>}</div></div>
+      {activeSection === 'runs' && <><div className="overflow-hidden rounded-xl border border-emerald-200 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/20"><div className="p-4"><div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]"><Select value={runEnvironment} onChange={(e) => setRunEnvironment(e.target.value)}><option value="">Chọn môi trường sẵn sàng</option>{(envs.data || []).filter((x) => x.status === 'Ready').map((x) => <option key={x._id} value={x._id}>{x.name} · {x.targetUrl}</option>)}</Select><Button disabled={!previewRunnable || !runEnvironment || runTest.isPending} onClick={() => runTest.mutate()}><Play className="h-4 w-4" />{previewRunnable ? `Chạy ${previewRunnable.engine} · revision ${previewRunnable.revision || 1}` : 'Chọn script đã duyệt ở tab Test Script'}</Button></div><p className="mt-3 text-sm text-slate-500">Playwright và Selenium có khung xem trình duyệt khi chạy trên web.</p><div className="mt-3 grid gap-3 rounded-lg border border-emerald-200/70 bg-white/60 p-3 md:grid-cols-2 dark:border-emerald-900 dark:bg-slate-950/20"><div className="flex flex-wrap items-center gap-3">{['chromium'].map((browser) => <label key={browser} className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={batchOptions.browsers.includes(browser)} onChange={(e) => setBatchOptions({ ...batchOptions, browsers: e.target.checked ? [...batchOptions.browsers, browser] : batchOptions.browsers.filter((item) => item !== browser) })} />{browser}</label>)}</div><Button disabled={!runEnvironment || !approvableSelected.length || !batchOptions.browsers.length || createBatch.isPending} onClick={() => createBatch.mutate()}><Workflow className="h-4 w-4" />{createBatch.isPending ? 'Đang tạo hàng đợi…' : `Chạy nhóm ${approvableSelected.length} script`}</Button></div><p className="mt-3 text-sm text-slate-600 dark:text-slate-300">Chọn Test Case tại tab <button type="button" className="font-semibold text-violet-600 hover:underline" onClick={() => setSection('scripts')}>Test Script</button>, sau đó quay lại đây để chạy theo nhóm.</p>{job.data && <div className="mt-3 flex items-center justify-between gap-3 rounded-md bg-emerald-100/60 px-3 py-2 text-sm dark:bg-emerald-950/30"><span>Job {job.data._id} · {job.data.executionTarget || 'Docker'} · {job.data.runnerMachine || 'đang chờ runner'}</span><span className="flex items-center gap-2"><Badge tone={job.data.status === 'Passed' ? 'green' : job.data.status === 'Failed' || job.data.status === 'Error' ? 'red' : 'amber'}>{job.data.status}</Badge>{['Queued', 'Preparing', 'Running', 'Collecting'].includes(job.data.status) && <Button size="sm" variant="outline" disabled={cancelRun.isPending} onClick={() => cancelRun.mutate()}><CircleStop className="h-3.5 w-3.5" />Dừng</Button>}</span></div>}</div></div>
       <AutomationRunHistory runs={runs.data || []} currentId={jobId} groupId={currentGroupId} onOpen={openRun} onRefresh={() => runs.refetch()} />
-      {jobMode === 'multi' && job.data && <div className="mt-4 min-w-0 overflow-hidden rounded-xl border" aria-label="Theo dõi job Automation Lab"><div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 px-4 py-3 text-white"><div><p className="text-sm font-semibold">{job.data.trial ? 'Chạy thử revision' : 'Trình duyệt kiểm thử'}</p><p className="text-xs text-slate-300">{engines.includes(job.data.engine) && (!job.data.matrix?.browser || job.data.matrix.browser === 'chromium') ? 'Theo dõi trang và từng thao tác trong ETMS.' : 'Theo dõi tiến độ và xem bằng chứng sau lượt chạy.'}</p></div><Button disabled={job.data.trial || rerunJob.isPending || ['Queued', 'Preparing', 'Running', 'Collecting'].includes(job.data.status)} onClick={() => rerunJob.mutate()}>{rerunJob.isPending ? 'Đang gửi runner…' : 'Chạy lại & theo dõi'}</Button></div>{job.data.executionTarget === 'Desktop' ? <p className="p-4 text-sm">Lượt chạy cũ · {job.data.status}</p> : <AutomationLiveView key={jobId} runner={job.data} autoExpand={liveAutoOpenId === jobId} />}</div>}
+      {jobMode === 'multi' && job.data && <div className="mt-4 min-w-0 overflow-hidden rounded-xl border" aria-label="Theo dõi job Automation Lab"><div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 px-4 py-3 text-white"><div><p className="text-sm font-semibold">{job.data.trial ? 'Chạy thử revision' : 'Trình duyệt kiểm thử'}</p><p className="text-xs text-slate-300">{(engines.includes(job.data.engine) || job.data.engine === 'Cypress') && (!job.data.matrix?.browser || job.data.matrix.browser === 'chromium') ? 'Theo dõi trang và từng thao tác trong ETMS.' : 'Theo dõi tiến độ và xem bằng chứng sau lượt chạy.'}</p></div><Button disabled={job.data.trial || rerunJob.isPending || ['Queued', 'Preparing', 'Running', 'Collecting'].includes(job.data.status)} onClick={() => rerunJob.mutate()}>{rerunJob.isPending ? 'Đang gửi runner…' : 'Chạy lại & theo dõi'}</Button></div>{job.data.executionTarget === 'Desktop' ? <p className="p-4 text-sm">Lượt chạy cũ · {job.data.status}</p> : <AutomationLiveView key={jobId} runner={job.data} autoExpand={liveAutoOpenId === jobId} />}</div>}
       {jobArtifacts.length > 0 && <div className="mt-3 rounded-lg border border-slate-200 p-3 dark:border-slate-800"><p className="text-sm font-semibold">Evidence & Trace</p><div className="mt-2 flex flex-wrap gap-2">{jobArtifacts.map((item, index) => <Button key={`${item.artifactType}-${item.name}-${index}`} size="sm" variant="outline" onClick={async () => { try { saveBlob(await automationLabApi.downloadEvidence(item.url), item.name || `${item.artifactType}-${index}`) } catch (error) { toast.error(error.message) } }}><Download className="h-3.5 w-3.5" />{item.artifactType} · {item.name}</Button>)}</div></div>}</>}
     </div></Card>}
   </div>
