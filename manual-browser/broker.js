@@ -24,11 +24,11 @@ function createBroker({ secret, docker = new Docker(), image = process.env.MANUA
     ...options, headers: { Authorization: `Bearer ${item.token}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}) },
     signal: options.signal || AbortSignal.timeout(45000),
   });
-  async function create(identity, targetUrl) {
+  async function create(identity, targetUrl, recording) {
     const key = keyFor(identity);
     const existing = sessions.get(key);
     if (existing) {
-      if (existing.targetUrl !== targetUrl) throw Object.assign(new Error('URL đã thay đổi. Kết thúc phiên cũ trước khi mở lại.'), { status: 409 });
+      if (existing.targetUrl !== targetUrl || existing.recording !== recording) throw Object.assign(new Error('Cấu hình đã thay đổi. Kết thúc phiên cũ trước khi mở lại.'), { status: 409 });
       try { if ((await requestRuntime(existing, '/health', { signal: AbortSignal.timeout(2500) })).ok) return existing; } catch { /* expired/crashed browser */ }
       await destroy(key);
     }
@@ -40,14 +40,14 @@ function createBroker({ secret, docker = new Docker(), image = process.env.MANUA
     try {
       container = await docker.createContainer({
         Image: image, Labels: label,
-        Env: [`MANUAL_SESSION_TOKEN=${token}`, `MANUAL_TARGET_URL=${targetUrl}`, `MANUAL_IDLE_MS=${idleMs}`, `WEB_ANALYZER_ALLOW_PRIVATE=${process.env.WEB_ANALYZER_ALLOW_PRIVATE || 'false'}`, `WEB_ANALYZER_ALLOWED_HOSTS=${process.env.WEB_ANALYZER_ALLOWED_HOSTS || ''}`],
+        Env: [`MANUAL_SESSION_TOKEN=${token}`, `MANUAL_TARGET_URL=${targetUrl}`, `MANUAL_IDLE_MS=${idleMs}`, `ETMS_CODEGEN_RECORDING=${recording ? '1' : '0'}`, `WEB_ANALYZER_ALLOW_PRIVATE=${process.env.WEB_ANALYZER_ALLOW_PRIVATE || 'false'}`, `WEB_ANALYZER_ALLOWED_HOSTS=${process.env.WEB_ANALYZER_ALLOWED_HOSTS || ''}`],
         User: 'pwuser', WorkingDir: '/app',
         HostConfig: { NetworkMode: network, AutoRemove: true, Init: true, ReadonlyRootfs: true, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges:true'], Memory: 1536 * 1024 * 1024, NanoCpus: 1500000000, PidsLimit: 256, ShmSize: 256 * 1024 * 1024, Tmpfs: { '/tmp': 'rw,nosuid,nodev,size=536870912,mode=1777' } },
       });
       await container.start(); const inspected = await container.inspect();
       const ip = inspected.NetworkSettings.Networks[network]?.IPAddress;
       if (!ip) throw new Error('Manual browser network unavailable.');
-      const item = { container, token, url: `http://${ip}:3101`, targetUrl, createdAt: Date.now(), lastActivity: Date.now() };
+      const item = { container, token, url: `http://${ip}:3101`, targetUrl, recording, createdAt: Date.now(), lastActivity: Date.now() };
       let ready = false;
       const deadline = Date.now() + 45000;
       while (Date.now() < deadline) {
@@ -76,7 +76,7 @@ function createBroker({ secret, docker = new Docker(), image = process.env.MANUA
     const key = keyFor(req.identity);
     try {
       if (!pending.has(key)) {
-        const promise = create(req.identity, req.body.targetUrl).finally(() => pending.delete(key)); pending.set(key, promise);
+        const promise = create(req.identity, req.body.targetUrl, req.body.recording === true).finally(() => pending.delete(key)); pending.set(key, promise);
       }
       const item = await pending.get(key);
       res.json({ status: 'Ready', targetUrl: item.targetUrl, idleMs, createdAt: item.createdAt });
@@ -88,12 +88,16 @@ function createBroker({ secret, docker = new Docker(), image = process.env.MANUA
   app.use(async (req, res, next) => {
     const key = keyFor(req.identity); const item = sessions.get(key);
     if (!item) return res.status(404).json({ error: 'Phiên đã kết thúc hoặc hết thời gian chờ. Bấm Bắt đầu để mở phiên mới.' });
-    const runtimePath = { 'GET /session': '/health', 'GET /stream': '/stream', 'POST /input': '/input', 'GET /screenshot': '/screenshot' }[`${req.method} ${req.path}`];
+    const runtimePath = { 'GET /session': '/health', 'GET /stream': '/stream', 'POST /input': '/input', 'GET /screenshot': '/screenshot', 'POST /recording': item.recording ? '/recording' : null }[`${req.method} ${req.path}`];
     if (!runtimePath) return res.sendStatus(404);
     const abort = new AbortController(); res.on('close', () => abort.abort());
     try {
       const upstream = await requestRuntime(item, runtimePath, { method: req.method, ...(req.method === 'POST' ? { body: JSON.stringify(req.body) } : {}), signal: req.path === '/stream' ? abort.signal : AbortSignal.timeout(45000) });
-      if (!upstream.ok) { if (upstream.status === 410) await destroy(key); return res.status(upstream.status).json({ error: 'Không thể thao tác phiên trình duyệt. Thử kết nối lại.' }); }
+      if (!upstream.ok) {
+        if (upstream.status === 410) await destroy(key);
+        const detail = runtimePath === '/recording' ? await upstream.json().catch(() => ({})) : {};
+        return res.status(upstream.status).json({ error: detail.error || 'Không thể thao tác phiên trình duyệt. Thử kết nối lại.' });
+      }
       if (['/input', '/screenshot'].includes(req.path)) item.lastActivity = Date.now();
       res.status(200).set({ 'Content-Type': upstream.headers.get('Content-Type') || 'application/json', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
       res.flushHeaders();

@@ -1,15 +1,29 @@
 const http = require('node:http');
 const crypto = require('node:crypto');
+const fs = require('node:fs/promises');
+const { join } = require('node:path');
+const { tmpdir } = require('node:os');
 const { chromium } = require('playwright');
 const { validateInput, writeEvent } = require('./protocol');
 const { validateBrowserUrl } = require('./urlPolicy');
 
 const WIDTH = 1440; const HEIGHT = 900;
-async function createRuntime({ token, targetUrl, launch = () => chromium.launch({ headless: false }), validateUrl = validateBrowserUrl, idleMs = 15 * 60 * 1000, maxMs = 2 * 60 * 60 * 1000, onExpired = () => {} }) {
+async function createRuntime({ token, targetUrl, recording = false, launch = () => chromium.launch({ headless: false }), validateUrl = validateBrowserUrl, idleMs = 15 * 60 * 1000, maxMs = 2 * 60 * 60 * 1000, onExpired = () => {} }) {
   if (!token) throw new Error('Missing session token');
   await validateUrl(targetUrl);
   const browser = await launch();
   const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT }, acceptDownloads: false, serviceWorkers: 'block' });
+  const recordingPath = recording ? join(tmpdir(), `etms-codegen-${crypto.randomUUID()}.spec.ts`) : null;
+  const recordingOrigin = recording ? new URL(targetUrl).origin : null;
+  let stoppedRecording;
+  if (recording) {
+    try {
+      await context._enableRecorder({ language: 'playwright-test', mode: 'recording', outputFile: recordingPath, handleSIGINT: false });
+    } catch (error) {
+      await browser.close().catch(() => {});
+      throw error;
+    }
+  }
   const viewers = new Set(); const pages = new Map(); const heldKeys = new Set();
   let current; let cdp; let nextId = 0; let dialog; let ended = false;
   let latestFrame; let lastFrameAt = 0;
@@ -50,7 +64,7 @@ async function createRuntime({ token, targetUrl, launch = () => chromium.launch(
     page.on('framenavigated', (frame) => { if (frame === page.mainFrame() && current === page) sendMetadata(); });
     page.on('dialog', (value) => { if (current === page) { dialog = value; broadcast('dialog', { type: value.type(), message: value.message(), defaultValue: value.defaultValue() }); } else value.dismiss().catch(() => {}); });
     page.on('filechooser', () => broadcast('notice', { message: 'Phiên bản này chưa hỗ trợ tải tệp vào website đích. Bạn vẫn có thể gắn evidence trong ETMS.' }));
-    page.on('close', () => { pages.delete(id); if (current === page && !ended) { const other = [...pages.values()].at(-1); if (other) choose(other).catch(() => {}); else context.newPage().catch(() => {}); } sendMetadata(); });
+    page.on('close', () => { pages.delete(id); if (current === page && !ended && !stoppedRecording) { const other = [...pages.values()].at(-1); if (other) choose(other).catch(() => {}); else context.newPage().catch(() => {}); } sendMetadata(); });
     choose(page).catch(() => broadcast('notice', { message: 'Không thể mở tab trình duyệt.' }));
   });
   // Validate every network request, including redirects and popup destinations.
@@ -58,6 +72,7 @@ async function createRuntime({ token, targetUrl, launch = () => chromium.launch(
     try {
       const url = new URL(route.request().url());
       if (!['http:', 'https:'].includes(url.protocol) || ['3100', '3101'].includes(url.port)) return route.abort();
+      if (recording && route.request().isNavigationRequest() && url.origin !== recordingOrigin) return route.abort();
       await validateUrl(url.href);
       await route.continue();
     } catch { await route.abort().catch(() => {}); }
@@ -70,6 +85,7 @@ async function createRuntime({ token, targetUrl, launch = () => chromium.launch(
     broadcast('ended', { message: 'Phiên trình duyệt đã kết thúc.' });
     viewers.forEach((res) => res.end()); viewers.clear();
     await browser.close().catch(() => {});
+    if (recordingPath) await fs.unlink(recordingPath).catch(() => {});
   }
   const watchdog = setInterval(() => {
     if (Date.now() - lastActivity > idleMs || Date.now() - createdAt > maxMs) close().finally(onExpired);
@@ -116,6 +132,23 @@ async function createRuntime({ token, targetUrl, launch = () => chromium.launch(
     if (ended) { res.writeHead(410); return res.end(); }
     try {
       if (req.method === 'GET' && req.url === '/health') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify(metadata())); }
+      if (req.method === 'POST' && req.url === '/recording' && recording) {
+        lastActivity = Date.now();
+        stoppedRecording ||= (async () => {
+          await inputQueue.catch(() => {});
+          await browser.close();
+          try {
+            const { sanitizeRecording } = require('./codegen');
+            if ((await fs.stat(recordingPath)).size > 500000) throw new Error('Bản ghi quá lớn.');
+            return { code: sanitizeRecording(await fs.readFile(recordingPath, 'utf8'), targetUrl) };
+          } finally {
+            await fs.unlink(recordingPath).catch(() => {});
+          }
+        })();
+        res.setHeader('Content-Type', 'application/json');
+        try { return res.end(JSON.stringify(await stoppedRecording)); }
+        catch { res.writeHead(409); return res.end(JSON.stringify({ error: 'Không thể lưu bản ghi. Ghi lại bằng dữ liệu kiểm thử mẫu.' })); }
+      }
       if (req.method === 'GET' && req.url === '/stream') {
         if (viewers.size >= 2) { res.writeHead(409); return res.end(); }
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' }); res.flushHeaders(); viewers.add(res);
@@ -134,6 +167,7 @@ async function createRuntime({ token, targetUrl, launch = () => chromium.launch(
         res.setHeader('Content-Type', 'image/png'); return res.end(buffer);
       }
       if (req.method === 'POST' && req.url === '/input') {
+        if (stoppedRecording) { res.writeHead(409); return res.end(); }
         let raw = ''; for await (const chunk of req) { raw += chunk; if (raw.length > 200000) throw new Error('Gói thao tác quá lớn.'); }
         const events = validateInput(JSON.parse(raw).events);
         if (queuedInputs >= 8) { res.writeHead(429); return res.end(); }
@@ -149,7 +183,7 @@ async function createRuntime({ token, targetUrl, launch = () => chromium.launch(
 }
 
 if (require.main === module) {
-  createRuntime({ token: process.env.MANUAL_SESSION_TOKEN, targetUrl: process.env.MANUAL_TARGET_URL, onExpired: () => process.exit(0), idleMs: Number(process.env.MANUAL_IDLE_MS) || undefined })
+  createRuntime({ token: process.env.MANUAL_SESSION_TOKEN, targetUrl: process.env.MANUAL_TARGET_URL, recording: process.env.ETMS_CODEGEN_RECORDING === '1', onExpired: () => process.exit(0), idleMs: Number(process.env.MANUAL_IDLE_MS) || undefined })
     .then((runtime) => {
       runtime.server.listen(3101, '0.0.0.0');
       for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => runtime.close().finally(() => process.exit(0)));

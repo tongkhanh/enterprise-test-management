@@ -54,6 +54,9 @@ const screenshot = async (req, res) => {
 };
 const stream = async (req, res) => {
   const { identity, run } = await access(req, { starting: true });
+  await streamBrowser(req, res, identity, run.testPlan.project);
+};
+async function streamBrowser(req, res, identity, project) {
   const abort = new AbortController(); res.on('close', () => abort.abort());
   const response = await browser.requestBrowser(identity, 'GET', '/stream', undefined, { signal: abort.signal });
   res.status(200).set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' }); res.flushHeaders();
@@ -61,7 +64,7 @@ const stream = async (req, res) => {
   const verify = setInterval(async () => {
     try {
       if (!await UserSession.exists({ _id: req.sessionId, user: req.user._id, isActive: true })) throw new Error();
-      await assertProjectAccess(req.user, run.testPlan.project);
+      await assertProjectAccess(req.user, project);
     } catch { abort.abort(); res.end(); }
   }, 30000); verify.unref();
   try {
@@ -71,6 +74,6 @@ const stream = async (req, res) => {
     }
   } catch { /* disconnect/reconnect preserves the remote browser */ }
   finally { clearInterval(verify); res.end(); }
-};
+}
 const ticket = async (req, res) => { await access(req, { starting: true }); send(res, require('../services/manualBrowserSocketService').issueTicket(req), 201); };
-module.exports = { access, start, status, end, input, screenshot, stream, ticket };
+module.exports = { access, start, status, end, input, screenshot, stream, streamBrowser, ticket };

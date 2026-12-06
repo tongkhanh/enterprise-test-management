@@ -9,7 +9,7 @@ const Modem = require('docker-modem');
 
 const testUri = process.env.TEST_MONGODB_URI;
 
-test('a Test Run records manual results and runs the reviewed script while retaining QA overrides', { skip: !testUri, timeout: 60000 }, async (t) => {
+test('a Test Run records manual results and runs the reviewed script while retaining QA overrides', { skip: !testUri, timeout: 90000 }, async (t) => {
   const uri = new URL(testUri);
   assert.match(uri.pathname, /^\/etms_test(?:_[a-z0-9-]+)?$/);
   uri.pathname = `/etms_test_${new mongoose.Types.ObjectId()}`;
@@ -21,7 +21,21 @@ test('a Test Run records manual results and runs the reviewed script while retai
   const analyzer = require('../../services/webAnalyzerService');
   const queue = require('../../services/queueService');
   const url = 'https://example.test/login';
+  const { sanitizeRecording } = require('../../manual-browser/codegen');
+  const recording = sanitizeRecording(`import { test, expect } from '@playwright/test';
+test('recording', async ({ page }) => {
+  await page.goto('${url}');
+  await page.locator('#password').fill('synthetic-recording-password');
+  await page.getByRole('button', { name: 'Login' }).click();
+});`, url);
+  const brokerCalls = [];
+  t.mock.method(require('../../manual-browser/urlPolicy'), 'validateBrowserUrl', async () => new URL(url));
+  t.mock.method(require('../../services/manualBrowserService'), 'requestBrowser', async (identity, method, path, body) => {
+    brokerCalls.push({ identity, method, path, body });
+    return Response.json(path === '/recording' ? { code: recording } : { status: 'Ready' });
+  });
   let aiConfigured = false;
+  const severitySuggestion = { classification: 'ProductBug', rootCause: 'Alternate login missing', severity: 'Major', severityReason: 'Users relying on alternate login cannot sign in.' };
   let draftSteps = [
     { action: 'click', sourceStep: 1, control: 0 },
     { action: 'assertText', sourceStep: 1, control: 1, value: 'Alternate login' },
@@ -29,7 +43,14 @@ test('a Test Run records manual results and runs the reviewed script while retai
   let pageInputs = [];
   t.mock.method(ai, 'isAiConfigured', () => aiConfigured);
   t.mock.method(ai, 'isEmbeddingConfigured', () => false);
-  t.mock.method(ai, 'complete', async () => ({ text: JSON.stringify({ steps: draftSteps }) }));
+  t.mock.method(ai, 'complete', async ({ prompt }) => {
+    if (prompt.startsWith('Trả JSON {"findings"')) {
+      assert.match(prompt, /getByRole/);
+      assert.doesNotMatch(prompt, /synthetic-recording-password|CODEGEN_INPUT_1/);
+      return { text: JSON.stringify({ findings: [{ stepNumber: 3, kind: 'MissingAssertion', detail: 'Kiểm tra thông báo lỗi.' }] }) };
+    }
+    return { text: JSON.stringify(prompt.includes('severityReason') ? severitySuggestion : { steps: draftSteps }) };
+  });
   t.mock.method(analyzer, 'analyzeWebPage', async () => ({
     finalUrl: url, page: { inputs: pageInputs, buttons: [{ text: 'Alternate login', locator: { strategy: 'role', role: 'button', name: 'Alternate login' } }], links: [] },
   }));
@@ -110,6 +131,17 @@ test('a Test Run records manual results and runs the reviewed script while retai
     assert.equal(manualExecution.runtimeUrl, url);
     await request(`/test-executions/${manualExecution._id}`, 'PATCH', { result: 'Failed', actualResult: 'Alternate login missing' });
     assert.equal((await request(`/test-runs/${manual._id}`)).executions[0].actualResult, 'Alternate login missing');
+    aiConfigured = true;
+    const triagePath = `/test-executions/${manualExecution._id}`;
+    const suggested = await request(`${triagePath}/root-cause/analyze`, 'POST', {});
+    assert.equal(suggested.severity, 'Major');
+    assert.equal(suggested.severityReason, severitySuggestion.severityReason);
+    const pendingTriage = (await request(`/test-runs/${manual._id}`)).executions[0].triage;
+    assert.equal(pendingTriage.severity, undefined, 'AI cannot set the QA severity');
+    const confirmed = await request(`${triagePath}/triage`, 'PATCH', { ...severitySuggestion, severity: 'Minor', aiDecision: 'Edited' });
+    assert.equal(confirmed.severity, 'Minor');
+    assert.equal((await request(`${triagePath}/bug-draft`)).severity, 'Minor');
+    aiConfigured = false;
     const { bug } = await request('/bugs', 'POST', { project: project._id, testExecution: manualExecution._id, title: 'Missing confirmation', description: 'No login confirmation', severity: 'Major', priority: 'Medium' }, 201);
     assert.equal(String((await m.TestExecution.findById(manualExecution._id)).bugReported), bug._id);
     assert.equal((await m.TestRun.findById(manual._id)).failedCount, 1);
@@ -234,6 +266,20 @@ test('a Test Run records manual results and runs the reviewed script while retai
     const unchanged = await m.TestCase.findById(negative._id);
     assert.equal(unchanged.status, 'Approved');
     assert.equal(unchanged.testSteps[0].locator, null);
+    const recordingPath = `/automation-recordings/${negative._id}/${environment._id}/${require('node:crypto').randomUUID()}`;
+    await request(recordingPath, 'POST', {}, 201);
+    assert.deepEqual(brokerCalls.at(-1).body, { targetUrl: url, recording: true });
+    await request(recordingPath + '/input', 'POST', { events: [{ type: 'text', text: 'synthetic-fixture' }] });
+    assert.equal(brokerCalls.at(-1).path, '/input');
+    const draft = await request(recordingPath + '/finish', 'POST', {}, 201);
+    assert.equal(draft.status, 'Generated');
+    assert.match(draft.code, /\$secret:CODEGEN_INPUT_1/);
+    assert.doesNotMatch(draft.code, /synthetic-recording-password/);
+    assert.equal(draft.revision, repaired.revision + 1);
+    assert.equal((await request(recordingPath + '/finish', 'POST', {}))._id, draft._id);
+    const review = await request(`/automation-scripts/${draft._id}/review-coverage`, 'POST', {});
+    assert.equal(review.findings[0].kind, 'MissingAssertion');
+    assert.equal((await m.AutomationScript.findById(draft._id)).code, draft.code);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     if (/^[a-f0-9]{24}$/.test(automationRunId || '')) {

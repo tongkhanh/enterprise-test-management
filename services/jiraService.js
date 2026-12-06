@@ -1,6 +1,7 @@
 const fs = require('node:fs').promises;
 const path = require('node:path');
 const { AppError } = require('../utils/http');
+const { levels } = require('./bugSeverityService');
 
 const configuration = () => ({
   baseUrl: String(process.env.JIRA_BASE_URL || '').replace(/\/+$/, ''),
@@ -79,6 +80,39 @@ const adfDocument = (sections) => ({
   })),
 });
 
+async function createMetadata(config, endpoint, key) {
+  const rows = [];
+  for (let pageIndex = 0; pageIndex < 20; pageIndex += 1) {
+    const page = await jiraFetch(config, `${endpoint}?startAt=${rows.length}&maxResults=50`, {
+      headers: authHeaders(config), redirect: 'error',
+    });
+    const batch = page?.[key] || page?.values;
+    if (!Array.isArray(batch)) throw new Error('Jira không trả metadata hợp lệ.');
+    rows.push(...batch);
+    if (!batch.length || page.isLast || !Number.isInteger(page.total) || rows.length >= page.total) return rows;
+  }
+  throw new Error('Jira metadata vượt quá số trang được hỗ trợ.');
+}
+
+async function jiraSeverityField(config, severity) {
+  const endpoint = `/rest/api/3/issue/createmeta/${encodeURIComponent(config.projectKey)}/issuetypes`;
+  const types = await createMetadata(config, endpoint, 'issueTypes');
+  const type = types.find((item) => item.name === config.issueType);
+  if (!type?.id) return {};
+
+  const fields = await createMetadata(config, `${endpoint}/${encodeURIComponent(type.id)}`, 'fields');
+  const matching = fields.filter((field) => field.name?.trim().toLowerCase() === 'severity'
+    && /^customfield_\d+$/.test(field.fieldId || field.key || ''));
+  if (!matching.length) return {};
+
+  const [field] = matching;
+  const option = field.allowedValues?.find((item) => !item.disabled && item.value?.trim().toLowerCase() === severity.toLowerCase());
+  if (matching.length !== 1 || field.schema?.type !== 'option' || !option?.id) {
+    throw new Error('Trường Severity hoặc giá trị tương ứng chưa được cấu hình.');
+  }
+  return { [field.fieldId || field.key]: { id: String(option.id) } };
+}
+
 const uploadAttachments = async (config, issueKey, attachments = []) => {
   const uploaded = []; const warnings = [];
   for (const attachment of attachments.slice(0, 5)) {
@@ -107,6 +141,15 @@ const createJiraBug = async ({ project, initiatedBy, summary, rootCause, rootCau
     await log.save().catch(() => console.warn('Không thể cập nhật Jira CreateIssue log.'));
   };
   try {
+    let severityField = {};
+    let severityWarning = '';
+    if (project && levels.has(severity)) {
+      try {
+        severityField = await jiraSeverityField(config, severity);
+      } catch {
+        severityWarning = ' Không thể ánh xạ Severity vào trường Jira. Giá trị được ghi trong mô tả.';
+      }
+    }
     const description = adfDocument([
       { title: rootCauseSource === 'QA' ? 'Root cause do QA xác nhận' : 'Root cause có khả năng cao nhất', text: rootCause },
       { title: 'AI confidence', text: rootCauseSource === 'AI' ? `${Math.round((confidence || 0) * 100)}%` : '' },
@@ -120,14 +163,14 @@ const createJiraBug = async ({ project, initiatedBy, summary, rootCause, rootCau
       method: 'POST', headers: { ...authHeaders(config), 'Content-Type': 'application/json' },
       body: JSON.stringify({ fields: {
         project: { key: config.projectKey }, issuetype: { name: config.issueType },
-        summary: String(summary).slice(0, 255), description,
+        summary: String(summary).slice(0, 255), description, ...severityField,
         labels: project ? ['etms', 'quality-assurance'] : ['ai-test-studio', 'automation-failure'],
       } }),
     });
     if (!issue?.id || !issue?.key) throw new AppError('Jira không trả về issue id/key hợp lệ. Kiểm tra Jira trước khi thử lại.', 502);
     const attachmentResult = await uploadAttachments(config, issue.key, attachments);
     const issueUrl = `${config.baseUrl}/browse/${encodeURIComponent(issue.key)}`;
-    await saveLog({ status: 'Success', externalEntity: { type: 'Issue', id: issue.id, key: issue.key, url: issueUrl }, message: 'Đã tạo Jira Bug sau khi duyệt.' });
+    await saveLog({ status: 'Success', externalEntity: { type: 'Issue', id: issue.id, key: issue.key, url: issueUrl }, message: 'Đã tạo Jira Bug sau khi duyệt.' + severityWarning });
     return {
       id: issue.id, key: issue.key, url: issueUrl, integration: config.integration,
       provider: 'Jira', syncedAt: new Date(), attachments: attachmentResult.uploaded,

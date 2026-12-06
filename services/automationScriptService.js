@@ -271,7 +271,7 @@ async function resolveGenerationRuntime(testCase, environmentId) {
   return { targetUrl: environment.targetUrl, environmentId: environment._id };
 }
 
-async function generateScript({ testCaseId, engine, userId, environmentId, preparation }) {
+async function generateScript({ testCaseId, engine, userId, environmentId, preparation, manualOnly = false }) {
   const config = options[engine];
   if (!config) throw new AppError('Automation engine không được hỗ trợ.', 400);
   const testCase = await TestCase.findById(testCaseId).populate('testSuite', 'project');
@@ -322,6 +322,7 @@ async function generateScript({ testCaseId, engine, userId, environmentId, prepa
     }
   }
   const needsDraft = !generationNote && !foodRushDashboard && ((confirmed && !authoredSteps) || requiresRuntimeDraft(resolvedCase));
+  if (needsDraft && manualOnly) throw new AppError('Hãy khai báo đầy đủ thao tác, locator và kiểm tra kết quả trước khi tạo script.', 422);
   if (needsDraft && !runtime?.targetUrl) throw new AppError('Test Case chưa có locator và assertion. Hãy chọn Environment Ready để phân tích website trước khi sinh script.', 422);
   if (needsDraft) {
     let draft;

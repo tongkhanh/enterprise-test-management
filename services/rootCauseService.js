@@ -1,6 +1,7 @@
 const { AutomationResult, TestCase, UserStory, AiPrompt, AiGenerationLog, ExecutionArtifact, EnvironmentBuild } = require('../models');
 const { AppError } = require('../utils/http');
 const ai = require('./aiService');
+const { levels, severityGuidance, suggestedSeverity } = require('./bugSeverityService');
 
 const normalize = (value) => String(value ?? '').trim().slice(0, 5000);
 
@@ -42,7 +43,9 @@ const analyzeRootCause = async ({ resultId, user }) => {
 
 Phân loại failureType thành một trong: ProductBug, TestScript, TestData, Environment, FlakyTest, RequirementMismatch.
 Trả JSON đúng dạng:
-{"failureType":"ProductBug","mostLikelyRootCause":"...","component":"...","confidence":0.0,"evidence":["..."],"severity":"Critical|Major|Minor|Trivial","priority":"Urgent|High|Medium|Low","recommendedAction":"...","alternativeCauses":[{"cause":"...","confidence":0.0}]}
+{"failureType":"ProductBug","mostLikelyRootCause":"...","component":"...","confidence":0.0,"evidence":["..."],"severity":"","severityReason":"","priority":"Urgent|High|Medium|Low","recommendedAction":"...","alternativeCauses":[{"cause":"...","confidence":0.0}]}
+
+${severityGuidance}
 
 Quy tắc:
 - Network HTTP 5xx hoặc logic sai Acceptance Criteria thường nghiêng về ProductBug.
@@ -62,7 +65,6 @@ ${customPrompt ? `Hướng dẫn bổ sung của QA Admin:\n${customPrompt.promp
     });
     const parsed = ai.parseJson(response.text);
     const failureTypes = new Set(['ProductBug', 'TestScript', 'TestData', 'Environment', 'FlakyTest', 'RequirementMismatch']);
-    const severities = new Set(['Critical', 'Major', 'Minor', 'Trivial']);
     const priorities = new Set(['Urgent', 'High', 'Medium', 'Low']);
     const analysis = {
       failureType: failureTypes.has(parsed.failureType) ? parsed.failureType : 'ProductBug',
@@ -70,7 +72,8 @@ ${customPrompt ? `Hướng dẫn bổ sung của QA Admin:\n${customPrompt.promp
       component: normalize(parsed.component || 'Unknown'),
       confidence: Math.min(Math.max(Number(parsed.confidence) || 0, 0), 1),
       evidence: Array.isArray(parsed.evidence) ? parsed.evidence.map((item) => normalize(item)).filter(Boolean).slice(0, 12) : [],
-      severity: severities.has(parsed.severity) ? parsed.severity : 'Major',
+      severity: levels.has(parsed.severity) ? parsed.severity : 'Major',
+      severityReason: suggestedSeverity(parsed.failureType, parsed).severityReason,
       priority: priorities.has(parsed.priority) ? parsed.priority : 'High',
       recommendedAction: normalize(parsed.recommendedAction),
       alternativeCauses: Array.isArray(parsed.alternativeCauses) ? parsed.alternativeCauses.slice(0, 5).map((item) => ({ cause: normalize(item.cause), confidence: Math.min(Math.max(Number(item.confidence) || 0, 0), 1) })) : [],

@@ -4,15 +4,16 @@ import { api, executionApi } from '@/api/client';
 import { useAuthStore } from '@/store/authStore';
 import { Button, Input, Select } from '@/components/ui';
 
-export default function RemoteManualBrowser({ executionId, onEvidence }) {
+export default function RemoteManualBrowser({ executionId, onEvidence, recordingPath, onRecorded, onCancelRecording }) {
   const canvas = useRef(null); const stream = useRef(null); const pending = useRef([]); const timer = useRef(null); const sending = useRef(false);
   const alive = useRef(false); const lastMove = useRef(0); const generation = useRef(0);
   const control = useRef(null); const acknowledgement = useRef(null); const sequence = useRef(0);
   const [phase, setPhase] = useState('starting'); const [message, setMessage] = useState('Đang mở trình duyệt riêng…');
   const [state, setState] = useState({ tabs: [], url: '' }); const [address, setAddress] = useState(''); const [dialog, setDialog] = useState(null); const [dialogText, setDialogText] = useState('');
   const [capturing, setCapturing] = useState(false);
+  const [finishing, setFinishing] = useState(false);
   const [insertText, setInsertText] = useState('');
-  const phaseRef = useRef(phase); phaseRef.current = phase;
+  const phaseRef = useRef(phase); phaseRef.current = finishing ? 'saving' : phase;
 
   async function flush() {
     if (sending.current || !alive.current || !pending.current.length) return;
@@ -26,7 +27,8 @@ export default function RemoteManualBrowser({ executionId, onEvidence }) {
           acknowledgement.current = { seq, resolve: () => { clearTimeout(timeout); resolve(); }, reject: (error) => { clearTimeout(timeout); reject(error); } };
           ws.send(JSON.stringify({ seq, events }));
         });
-      } else await executionApi.manualBrowserInput(executionId, events);
+      } else if (recordingPath) await api.post(recordingPath + '/input', { events });
+      else await executionApi.manualBrowserInput(executionId, events);
     }
     catch (error) { pending.current = []; if (alive.current) { setMessage(error.message); if ([404, 410, 503].includes(error.status)) setPhase('disconnected'); } }
     finally { sending.current = false; if (pending.current.length && alive.current) timer.current = setTimeout(flush, 20); }
@@ -45,11 +47,13 @@ export default function RemoteManualBrowser({ executionId, onEvidence }) {
     stream.current?.abort(); control.current?.close(); const controller = new AbortController(); stream.current = controller;
     setPhase('starting'); setMessage('Đang mở hoặc kết nối lại phiên trình duyệt…');
     try {
-      await executionApi.startManualBrowser(executionId);
+      if (recordingPath) await api.post(recordingPath, {}, { timeout: 75000 });
+      else await executionApi.startManualBrowser(executionId);
       if (!alive.current || version !== generation.current) return;
       const token = useAuthStore.getState().token || localStorage.getItem('etms_token');
       const base = api.defaults.baseURL.replace(/\/$/, '');
       try {
+        if (!recordingPath) {
         const ticket = await executionApi.manualBrowserTicket(executionId);
         if (!alive.current || version !== generation.current) return;
         const url = new URL(ticket.path, new URL(base, window.location.href)); url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -57,8 +61,10 @@ export default function RemoteManualBrowser({ executionId, onEvidence }) {
         ws.onmessage = (event) => { const data = JSON.parse(event.data); const ack = acknowledgement.current; if (ack?.seq === data.seq) { acknowledgement.current = null; if (data.ok) ack.resolve(); else ack.reject(new Error(data.error)); } };
         ws.onclose = () => { if (acknowledgement.current) { acknowledgement.current.reject(new Error('Kết nối thao tác đã ngắt. Kiểm tra màn hình trước khi thử lại.')); acknowledgement.current = null; } };
         ws.onerror = () => {};
+        }
       } catch { /* HTTP control remains available when WebSockets are unavailable. */ }
-      const response = await fetch(`${base}/test-executions/${executionId}/manual-browser/stream`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal });
+      const path = recordingPath || `/test-executions/${executionId}/manual-browser`;
+      const response = await fetch(`${base}${path}/stream`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal });
       if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.message || body.error || 'Không kết nối được trình duyệt.'); }
       if (!alive.current || version !== generation.current) return;
       setPhase('ready'); setMessage('Nhấp vào màn hình để thao tác. Dán văn bản bằng Ctrl+V.');
@@ -89,9 +95,33 @@ export default function RemoteManualBrowser({ executionId, onEvidence }) {
   useEffect(() => {
     alive.current = true; connect();
     return () => { alive.current = false; generation.current++; stream.current?.abort(); control.current?.close(); clearTimeout(timer.current); pending.current = []; };
-  }, [executionId]);
+  }, [executionId, recordingPath]);
+
+  async function finishRecording() {
+    setFinishing(true);
+    phaseRef.current = 'saving';
+    try {
+      const deadline = Date.now() + 15000;
+      while (sending.current || pending.current.length) {
+        if (Date.now() >= deadline) throw new Error('Chưa gửi hết thao tác. Vui lòng thử lại.');
+        await flush();
+        if (sending.current) await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      const response = await api.post(recordingPath + '/finish', {}, { timeout: 75000 });
+      stream.current?.abort();
+      onRecorded(response.data.data);
+    } catch (error) { toast.error(error.message); }
+    finally { phaseRef.current = phase; setFinishing(false); }
+  }
 
   async function endSession() {
+    if (recordingPath) {
+      setFinishing(true);
+      try { await api.delete(recordingPath, { timeout: 75000 }); onCancelRecording(); }
+      catch (error) { if (error.status === 404) onCancelRecording(); else toast.error(error.message); }
+      finally { setFinishing(false); }
+      return;
+    }
     try { await executionApi.endManualBrowser(executionId); stream.current?.abort(); control.current?.close(); pending.current = []; setPhase('ended'); setMessage('Đã kết thúc phiên và đóng trình duyệt.'); }
     catch (error) { toast.error(error.message); }
   }
@@ -118,9 +148,11 @@ export default function RemoteManualBrowser({ executionId, onEvidence }) {
       <Button variant="outline" size="sm" disabled={phase !== 'ready'} onClick={() => input({ type: 'back' })}>←</Button>
       <Button variant="outline" size="sm" disabled={phase !== 'ready'} onClick={() => input({ type: 'forward' })}>→</Button>
       <Button variant="outline" size="sm" disabled={phase !== 'ready'} onClick={() => input({ type: 'reload' })}>Tải lại</Button>
-      <form className="min-w-48 flex-1" onSubmit={(event) => { event.preventDefault(); input({ type: 'navigate', url: address }); }}><Input aria-label="URL trình duyệt từ xa" value={address} onChange={(event) => setAddress(event.target.value)} disabled={phase !== 'ready'} className="text-slate-900" /></form>
-      <Button size="sm" disabled={phase !== 'ready' || capturing} onClick={async () => { setCapturing(true); try { await executionApi.captureManualBrowser(executionId); onEvidence(); toast.success('Đã lưu screenshot vào evidence của Test Execution'); } catch (error) { toast.error(error.message); } finally { setCapturing(false); } }}>Chụp evidence</Button>
-      <Button size="sm" variant="outline" disabled={phase === 'ended'} onClick={endSession}>Kết thúc phiên</Button>
+      <form className="min-w-48 flex-1" onSubmit={(event) => { event.preventDefault(); if (!recordingPath) input({ type: 'navigate', url: address }); }}><Input aria-label="URL trình duyệt từ xa" value={address} onChange={(event) => setAddress(event.target.value)} readOnly={Boolean(recordingPath)} disabled={phase !== 'ready'} className="text-slate-900" /></form>
+      {recordingPath
+        ? <Button size="sm" disabled={phase !== 'ready' || finishing} onClick={finishRecording}>{finishing ? 'Đang xử lý…' : 'Dừng & lưu bản nháp'}</Button>
+        : <Button size="sm" disabled={phase !== 'ready' || capturing} onClick={async () => { setCapturing(true); try { await executionApi.captureManualBrowser(executionId); onEvidence(); toast.success('Đã lưu screenshot vào evidence của Test Execution'); } catch (error) { toast.error(error.message); } finally { setCapturing(false); } }}>Chụp evidence</Button>}
+      <Button size="sm" variant="outline" disabled={finishing || (!recordingPath && phase === 'ended')} onClick={endSession}>{recordingPath ? 'Hủy bản ghi' : 'Kết thúc phiên'}</Button>
     </div>
     <div className="flex items-center gap-3 border-b border-slate-800 px-3 py-2 text-xs"><span className="shrink-0">{phase === 'ready' ? '● Đã kết nối' : phase === 'starting' ? 'Đang khởi tạo…' : 'Phiên không kết nối'}</span><span className="truncate" role="status">{message}</span>{['disconnected', 'ended'].includes(phase) && <Button size="sm" onClick={connect}>{phase === 'ended' ? 'Bắt đầu phiên mới' : 'Kết nối lại'}</Button>}</div>
     {state.tabs.length > 1 && <Select aria-label="Tab trình duyệt từ xa" className="m-2 max-w-full text-slate-900" value={state.tabs.find((tab) => tab.active)?.id || ''} onChange={(event) => input({ type: 'tab', id: event.target.value })}>{state.tabs.map((tab) => <option value={tab.id} key={tab.id}>{tab.url || 'Tab mới'}</option>)}</Select>}

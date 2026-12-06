@@ -202,7 +202,7 @@ const bulkGenerate = async (req, res) => {
     await access(req, testCase.testSuite.project);
     if (req.body.project && String(testCase.testSuite.project) !== String(req.body.project)) throw new AppError('Test Case không thuộc Project đang chọn.', 400);
     const preparation = await casePreparation(req.body.preparation, id, testCase.testSuite._id, req.body.environment);
-    return generateScript({ testCaseId: id, engine, environmentId: req.body.environment, userId: req.user._id, preparation });
+    return generateScript({ testCaseId: id, engine, environmentId: req.body.environment, userId: req.user._id, preparation, manualOnly: req.body.manualOnly === true });
   }, 'testCase');
   send(res, result, result.summary.failed ? 207 : 201);
 };

@@ -12,13 +12,23 @@ test('Bug approval creates Jira issues using the verified project connection and
   const ai = require('../../services/aiService');
   t.mock.method(ai, 'isEmbeddingConfigured', () => false);
   const realFetch = global.fetch;
-  const outbound = []; let jiraFails = false;
+  const outbound = []; let jiraFails = false; let hasSeverityField = true;
   let entered, release; let holdResponse = false;
   t.mock.method(global, 'fetch', async (url, options = {}) => {
     if (String(url).startsWith('http://127.0.0.1:')) return realFetch(url, options);
-    assert.equal(String(url), 'https://jira.example.test/rest/api/3/issue', 'no cross-project or legacy destination');
+    const endpoint = new URL(url);
+    assert.equal(endpoint.origin, 'https://jira.example.test', 'no cross-project or legacy destination');
     const [email, token] = Buffer.from(options.headers.Authorization.slice(6), 'base64').toString().split(':');
     assert.equal(email, 'owner@example.test'); assert.equal(token, 'project-token');
+    if (endpoint.pathname === '/rest/api/3/issue/createmeta/QA/issuetypes') {
+      return Response.json({ issueTypes: [{ id: '1', name: 'Bug' }], total: 1 });
+    }
+    if (endpoint.pathname === '/rest/api/3/issue/createmeta/QA/issuetypes/1') {
+      const fields = hasSeverityField ? [{ name: 'Severity', fieldId: 'customfield_10094', schema: { type: 'option' },
+        allowedValues: [{ id: '10021', value: 'Major' }, { id: '10022', value: 'Minor' }] }] : [];
+      return Response.json({ fields, total: fields.length });
+    }
+    assert.equal(endpoint.pathname, '/rest/api/3/issue');
     assert.equal(options.method, 'POST');
     const body = JSON.parse(options.body); outbound.push(body);
     assert.equal(body.fields.project.key, 'QA'); assert.equal(body.fields.issuetype.name, 'Bug');
@@ -74,6 +84,8 @@ test('Bug approval creates Jira issues using the verified project connection and
     assert.ok(failedLog); assert.doesNotMatch(failedLog.error, /project-token/);
     jiraFails = false;
     const approved = await decide(bug, 'Approved');
+    assert.deepEqual(outbound.at(-1).fields.customfield_10094, { id: '10021' });
+    assert.equal(outbound.at(-1).fields.priority, undefined);
     assert.equal(approved.approvalStatus, 'Approved'); assert.equal(approved.status, 'New');
     assert.equal(approved.externalIssue.key, 'QA-1');
     assert.equal(approved.externalIssue.url, 'https://jira.example.test/browse/QA-1');
@@ -86,12 +98,15 @@ test('Bug approval creates Jira issues using the verified project connection and
     assert.equal(outbound.length, count, 'repeated approval, rejection and internal-only Bugs create no issue');
     // Concurrent approval clicks must not create two external issues.
     const concurrentBug = await newBug();
+    hasSeverityField = false;
     holdResponse = true;
     const started = new Promise(resolve => { entered = resolve; });
     const firstApproval = decide(concurrentBug, 'Approved');
     await started;
     try { await decide(concurrentBug, 'Approved', 409); } finally { holdResponse = false; release(); }
     await firstApproval;
+    assert.equal(outbound.at(-1).fields.customfield_10094, undefined);
+    assert.match(JSON.stringify(outbound.at(-1).fields.description), /Major \/ Medium/);
     assert.equal(outbound.length, count + 1);
     count = outbound.length;
     assert.equal((await m.Bug.findById(concurrentBug._id)).approvalStatus, 'Approved');
