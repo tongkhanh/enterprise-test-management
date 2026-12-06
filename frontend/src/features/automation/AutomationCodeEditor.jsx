@@ -9,7 +9,7 @@ const languages = {
   RobotFramework: 'plaintext',
 }
 
-export default function AutomationCodeEditor({ script, issues = [], onChange, onValidate }) {
+export default function AutomationCodeEditor({ script, issues = [], onChange, onValidate, readOnly = false }) {
   const editorRef = useRef(null)
   const monacoRef = useRef(null)
   const applyMarkers = () => {
@@ -26,25 +26,25 @@ export default function AutomationCodeEditor({ script, issues = [], onChange, on
     editorRef.current = editor; monacoRef.current = monaco
     monaco.languages.typescript.typescriptDefaults.setDiagnosticsOptions({ noSemanticValidation: false, noSyntaxValidation: false })
     monaco.languages.typescript.typescriptDefaults.setCompilerOptions({ allowJs: true, checkJs: true, target: monaco.languages.typescript.ScriptTarget.ES2022, module: monaco.languages.typescript.ModuleKind.ESNext, moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs, allowNonTsExtensions: true })
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => onValidate?.())
+    if (!readOnly) editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => onValidate?.())
     applyMarkers()
-    editor.focus()
+    if (!readOnly) editor.focus()
   }
 
-  return <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
+  return <div className={`overflow-hidden rounded-xl border border-slate-800 bg-slate-950 ${readOnly ? 'grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)]' : ''}`}>
     <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-3 py-2 text-[11px] text-slate-400">
       <span>{script.filename} · {languages[script.engine]}</span>
-      <span>Ctrl+S: Validate · F1: Command Palette</span>
+      <span>{readOnly ? 'Đang ghi · Chỉ xem' : 'Ctrl+S: Validate · F1: Command Palette'}</span>
     </div>
     <Editor
-      height="520px"
+      height={readOnly ? '100%' : '520px'}
       path={script.filename}
       language={languages[script.engine] || 'plaintext'}
       theme="vs-dark"
       value={script.code}
-      onChange={(value) => onChange(value ?? '')}
+      onChange={readOnly ? undefined : (value) => onChange(value ?? '')}
       onMount={handleMount}
-      options={{ automaticLayout: true, minimap: { enabled: true }, fontSize: 13, lineHeight: 21, formatOnPaste: true, formatOnType: true, quickSuggestions: true, suggestOnTriggerCharacters: true, bracketPairColorization: { enabled: true }, guides: { bracketPairs: true }, scrollBeyondLastLine: false, tabSize: 2, wordWrap: 'on' }}
+      options={{ readOnly, automaticLayout: true, minimap: { enabled: !readOnly }, fontSize: 13, lineHeight: 21, formatOnPaste: !readOnly, formatOnType: !readOnly, quickSuggestions: !readOnly, suggestOnTriggerCharacters: !readOnly, bracketPairColorization: { enabled: true }, guides: { bracketPairs: true }, scrollBeyondLastLine: false, tabSize: 2, wordWrap: 'on' }}
     />
   </div>
 }

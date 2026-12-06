@@ -22,7 +22,7 @@ export default function ExecutionTriage({ execution, refresh, qaConfirmed }) {
     <p className="text-xs text-slate-500">AI cũng gợi ý Severity khi có bằng chứng về ảnh hưởng của lỗi sản phẩm.</p>
     {suggestion && <div className="space-y-2 rounded border bg-white p-3 dark:bg-slate-900">
       <strong className="text-sm">Đề xuất AI · {suggestion.status} · Confidence {Math.round(suggestion.confidence * 100)}%</strong>
-      <p className="whitespace-pre-wrap text-sm">{suggestion.rootCause}</p>
+      <p className="whitespace-pre-wrap text-sm">{suggestion.rootCause || 'Chưa xác định được nguyên nhân.'}</p>
       <p className="text-sm">Hướng xử lý: {suggestion.solution || 'Chưa có đề xuất'}</p>
       <p className="text-sm">
         <strong>Severity AI đề xuất</strong>

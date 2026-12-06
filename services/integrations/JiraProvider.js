@@ -1,5 +1,6 @@
 const IntegrationProvider = require('./IntegrationProvider');
 const { AppError } = require('../../utils/http');
+const { mapJiraSeverityField } = require('../jiraService');
 const statusName = (value) => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
 
 class JiraProvider extends IntegrationProvider {
@@ -17,6 +18,13 @@ class JiraProvider extends IntegrationProvider {
 
   headers() { return { Authorization: this.authorization(), 'Content-Type': 'application/json' }; }
   async updateIssue(key, fields) { return this.request(`/rest/api/3/issue/${encodeURIComponent(key)}`, { method: 'PUT', headers: this.headers(), body: JSON.stringify({ fields }) }); }
+  async issueSeverityField(key, severity) {
+    const { fields } = await this.request(`/rest/api/3/issue/${encodeURIComponent(key)}/editmeta`, { headers: this.headers() }) || {};
+    const editableFields = Object.entries(fields || {}).map(([fieldId, field]) => ({ ...field, fieldId }));
+    const mapped = mapJiraSeverityField(editableFields, severity);
+    if (!Object.keys(mapped).length) throw new AppError('Trường Severity không thể chỉnh sửa trên Jira Bug này.', 409);
+    return mapped;
+  }
   async addComment(key, body) { return this.request(`/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { method: 'POST', headers: this.headers(), body: JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: String(body).slice(0, 30000) }] }] } }) }); }
   async transitionIssue(key, targetName) {
     const endpoint = `/rest/api/3/issue/${encodeURIComponent(key)}`;

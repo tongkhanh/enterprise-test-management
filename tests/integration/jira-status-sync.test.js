@@ -9,12 +9,22 @@ test('Jira status mapping persists per connection and unmatched transitions neve
   uri.pathname = `/etms_test_${new mongoose.Types.ObjectId()}`;
   Object.assign(process.env, { MONGODB_URI: uri.toString(), JWT_SECRET: 'jira-status-test', REDIS_URL: '', NODE_ENV: 'test' });
   const realFetch = global.fetch; let remoteStatus = 'To Do'; let transitions = 0; let comments = 0; let requests = 0;
+  let remoteSeverity = '10021';
+  let allowTrivial = true;
   t.mock.method(global, 'fetch', async (url, options = {}) => {
     if (String(url).startsWith('http://127.0.0.1:')) return realFetch(url, options);
     const parsed = new URL(url); assert.equal(parsed.origin, 'https://jira.example.test'); requests++;
     assert.equal(Buffer.from(options.headers.Authorization.slice(6), 'base64').toString(), 'owner@example.test:fixture-token');
     let body;
-    if (options.method === 'PUT') body = null;
+    if (options.method === 'PUT') {
+      const severity = JSON.parse(options.body).fields.customfield_10094;
+      if (severity) remoteSeverity = severity.id;
+      body = null;
+    }
+    else if (parsed.pathname.endsWith('/editmeta')) body = { fields: { customfield_10094: {
+      name: 'Severity', schema: { type: 'option' },
+      allowedValues: [{ id: '10021', value: 'Major' }, ...(allowTrivial ? [{ id: '10024', value: 'Trivial' }] : [])],
+    } } };
     else if (parsed.search === '?fields=status') body = { fields: { status: { name: remoteStatus } } };
     else if (parsed.pathname.endsWith('/transitions') && options.method === 'POST') {
       assert.equal(JSON.parse(options.body).transition.id, '31'); transitions++; remoteStatus = 'In Progress'; body = null;
@@ -61,6 +71,25 @@ test('Jira status mapping persists per connection and unmatched transitions neve
     assert.ok(await m.IntegrationSyncLog.exists({ status: 'Success', message: /In Progress/ }));
     await runJob();
     assert.equal(transitions, 1, 'already-correct Jira status needs no transition');
+    let queued;
+    t.mock.method(require('../../services/queueService'), 'enqueueIntegration', async (name, data) => {
+      queued = { name, data, attemptsMade: 0 };
+      return { id: 'severity-sync' };
+    });
+    const update = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/bugs/${bug._id}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ severity: 'Trivial' }),
+    });
+    assert.equal(update.status, 200);
+    assert.equal(queued.data.syncSeverity, true);
+    await processIntegrationJob(queued);
+    assert.equal(remoteSeverity, '10024');
+    assert.equal(transitions, 1);
+    assert.ok(await m.IntegrationSyncLog.exists({ status: 'Success', message: /Severity: Trivial/ }));
+    allowTrivial = false;
+    await assert.rejects(processIntegrationJob(queued), /Severity hoặc giá trị/);
+    assert.equal(remoteSeverity, '10024');
     const lastSync = (await m.IntegrationConnection.findById(connection._id)).lastSyncAt;
     await m.Bug.updateOne({ _id: bug._id }, { status: 'Resolved' });
     await assert.rejects(runJob('Must not post after failed transition'), /In Review/);
