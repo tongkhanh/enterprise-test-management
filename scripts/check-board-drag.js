@@ -24,7 +24,15 @@ async function main() {
     }, user);
     let moves = 0;
     let rejectMove = false;
-    const items = [1, 2].map((n) => ({ _id: `item${n}`, cycle: 'c1', status: n === 1 ? 'Todo' : 'InProgress', reviewState: 'Approved', testCase: { _id: `tc${n}`, title: `Nộp bài OOP ${n}`, priority: 'High', testSteps: [] } }));
+    let createdRun;
+    let newRun;
+    const run = { _id: 'manual-run', name: 'Lượt Manual', executionMode: 'Manual' };
+    const suite = { _id: 'suite1', name: 'Nộp bài OOP' };
+    const items = [1, 2, 3, 4].map((n) => ({
+      _id: `item${n}`, cycle: 'c1', status: n === 2 ? 'InProgress' : 'Todo', reviewState: 'Approved',
+      ...(n <= 2 && { testPlan: { _id: 'manual-plan' }, testRun: run, executionResult: 'Passed' }),
+      testCase: { _id: `tc${n}`, title: `Nộp bài OOP ${n}`, status: 'Approved', testSuite: suite, priority: 'High', testSteps: [] },
+    }));
     await page.route('**/api/v1/**', async (route) => {
       const url = new URL(route.request().url());
       const endpoint = url.pathname.replace('/api/v1', '');
@@ -33,18 +41,55 @@ async function main() {
       else if (endpoint === '/projects') data = [{ _id: 'p1', name: 'CTU e-Learning', key: 'CTU', currentRole: 'Owner' }];
       else if (endpoint === '/workspaces') data = [{ _id: 'w1', name: 'QA', currentRole: 'Owner' }];
       else if (endpoint === '/cycles') data = [{ _id: 'c1', name: 'Sprint 1 · OOP', status: 'Active' }];
+      else if (endpoint === '/test-environments') data = [{ _id: 'env1', name: 'Sandbox', status: 'Ready', targetUrl: 'https://example.test' }];
       else if (/\/board-items\/.*\/move/.test(endpoint)) {
         moves++;
         if (rejectMove) return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Kiểm tra hoàn tác' }) });
         const item = items.find((item) => endpoint.includes(item._id));
         Object.assign(item, route.request().postDataJSON());
         data = item;
-      } else if (endpoint === '/board-items') data = { items, columns: Object.fromEntries(['Backlog', 'Todo', 'InProgress', 'InReview', 'Done'].map((s) => [s, items.filter((i) => i.status === s)])) };
+      } else if (endpoint === '/board-items/create-plan') {
+        createdRun = route.request().postDataJSON();
+        newRun = { _id: 'new-run', name: 'Lượt mới', executionMode: createdRun.executionMode, totalCases: createdRun.boardItemIds.length };
+        items.filter((item) => createdRun.boardItemIds.includes(item._id)).forEach((item) => {
+          item.testPlan = { _id: 'new-plan' };
+          item.testRun = newRun;
+        });
+        data = { plan: { _id: 'new-plan' }, run: newRun };
+      } else if (endpoint === '/test-runs') data = [run, newRun].filter(Boolean);
+      else if (endpoint === '/test-runs/new-run') data = { run: newRun, executions: [], scripts: [], automationJobs: [] };
+      else if (endpoint === '/board-items') data = { items, columns: Object.fromEntries(['Backlog', 'Todo', 'InProgress', 'InReview', 'Done'].map((s) => [s, items.filter((i) => i.status === s)])) };
       await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ success: true, data }) });
     });
     const origin = `http://127.0.0.1:${server.address().port}`;
     await page.goto(`${origin}/studio/board?project=p1&cycle=c1`);
+    const openSuite = () => page.getByRole('button', { name: /Mở Kanban của Suite/ });
+    const prepare = () => page.getByRole('button', { name: 'Chuẩn bị thực thi', exact: true });
+    const automate = () => page.getByRole('button', { name: /Tạo lượt Automation/ });
+    await openSuite().waitFor();
+    await page.getByRole('button', { name: /Mở Test Run.*Manual/ }).waitFor();
+    await page.getByRole('button', { name: 'Bắt đầu thực thi' }).waitFor();
+    await automate().click();
+    const automationDialog = page.getByRole('dialog', { name: 'Tạo lượt Automation' });
+    assert.equal(await automationDialog.getByRole('checkbox', { checked: true }).count(), 2);
+    assert.equal(await automationDialog.getByRole('button', { name: 'Tạo Test Run' }).isEnabled(), false);
+    await automationDialog.getByRole('combobox', { name: /Test Environment Ready/ }).selectOption('env1');
+    assert.equal(await automationDialog.getByRole('button', { name: 'Tạo Test Run' }).isEnabled(), true, 'A Ready environment allows planning at 0/2 scripts');
+    await automationDialog.getByRole('button', { name: 'Hủy' }).click();
+    await prepare().click();
+    const preparationDialog = page.getByRole('dialog', { name: 'Chuẩn bị thực thi' });
+    await preparationDialog.getByRole('checkbox', { name: /Nộp bài OOP 4/ }).uncheck();
+    await preparationDialog.getByRole('button', { name: 'Tạo Test Run' }).click();
+    await page.waitForURL((url) => url.pathname.endsWith('/test-execution') && url.searchParams.get('run') === 'new-run' && url.searchParams.get('project') === 'p1');
+    await page.getByRole('heading', { name: 'Lượt mới', exact: true }).waitFor();
+    assert.deepEqual(createdRun.boardItemIds, ['item3']);
+    await page.goBack();
+    await page.getByRole('button', { name: /Lượt mới.*Manual/ }).waitFor();
+    await openSuite().click();
     await page.locator('[data-card="item1"]').waitFor();
+    assert.equal(await page.getByRole('button', { name: /Mở Test Run/ }).count(), 0);
+    assert.equal(await prepare().count(), 0);
+    assert.equal(await automate().count(), 0);
     assert.equal(await page.locator('nav').count(), 0, 'Board must be separate from sidebar layout');
     assert.equal(await page.locator('body').evaluate((el) => el.scrollHeight <= innerHeight), true, 'Board fits viewport vertically');
     const handle = () => page.getByRole('button', { name: 'Kéo thẻ Nộp bài OOP 1', exact: true });
@@ -66,11 +111,13 @@ async function main() {
     assert.equal(moves, 3);
     assert.equal(items[0].status, 'InReview');
     await page.goto(`${origin}/studio/cycles?tab=board&project=p1&cycle=c1`);
-    await page.locator('[data-card="item1"]').waitFor();
+    await openSuite().waitFor();
     assert.ok(page.url().includes('/studio/board?'));
     assert.ok(page.url().includes('cycle=c1'));
     if (process.env.BOARD_QA_SCREENSHOT) await page.screenshot({ path: process.env.BOARD_QA_SCREENSHOT, fullPage: true });
-    console.log('PASS: standalone full-width Board; native drag onto populated and empty columns; invalid transitions blocked; rejected move rolls back; legacy links preserve Project and Cycle.');
+    await page.getByRole('button', { name: /Lượt Manual/ }).click();
+    await page.waitForURL((url) => url.pathname.endsWith('/test-execution') && url.searchParams.get('run') === 'manual-run');
+    console.log('PASS: Suite-level Test Run controls and case selection; no execution actions in case Kanban; native drag, rollback, and legacy Board navigation.');
   } finally { if (browser) await browser.close(); server.close(); }
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

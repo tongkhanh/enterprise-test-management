@@ -78,7 +78,7 @@ function suiteRunProgress(items) {
   for (const item of items) {
     if (!item.testRun) continue
     const id = idOf(item.testRun)
-    if (!byRun.has(id)) byRun.set(id, { run: item.testRun, total: 0, complete: 0 })
+    if (!byRun.has(id)) byRun.set(id, { run: item.testRun, item, total: 0, complete: 0 })
     const progress = byRun.get(id)
     progress.total++
     if (item.executionResult && item.executionResult !== 'NotRun') progress.complete++
@@ -86,10 +86,11 @@ function suiteRunProgress(items) {
   return [...byRun.values()]
 }
 
-function SuiteBoardCard({ group, onOpen, moveControls, primaryAction, unscheduledCount = 0 }) {
+function SuiteBoardCard({ group, onOpen, onOpenRun, moveControls, actions, busy, unscheduledCount = 0 }) {
   const scriptCount = group.items.filter((item) => item.executionReadiness?.hasScript ?? item.executionReadiness?.automationReady).length
   const done = group.items.filter((item) => item.status === 'Done').length
   const todo = group.items.filter((item) => item.status === 'Todo').length
+  const runs = suiteRunProgress(group.items)
   return <article className="rounded-xl border border-violet-200 bg-violet-50 shadow-sm transition hover:border-violet-500 dark:border-violet-900 dark:bg-violet-950/35">
     <button type="button" onClick={onOpen}
       className="flex w-full min-w-0 items-start gap-2 rounded-xl p-3 text-left transition hover:bg-violet-100 focus-visible:outline-2 focus-visible:outline-violet-600 dark:hover:bg-violet-950/65">
@@ -103,9 +104,24 @@ function SuiteBoardCard({ group, onOpen, moveControls, primaryAction, unschedule
       <span className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-violet-800 dark:text-violet-300">Mở Kanban của Suite <ChevronRight aria-hidden="true" className="h-3.5 w-3.5" /></span>
     </span>
     </button>
-    {primaryAction && <div className="px-3 pb-2.5">
-      {primaryAction.hint && <p className="mb-1.5 text-xs font-medium text-amber-800 dark:text-amber-300">{primaryAction.hint}</p>}
-      <Button type="button" size="sm" className="w-full" disabled={moveControls?.busy} onClick={primaryAction.onClick}>{primaryAction.schedule ? <CalendarDays className="h-4 w-4" /> : <PlayCircle className="h-4 w-4" />}{primaryAction.label}</Button>
+    {(actions.length > 0 || runs.length > 0) && <div className="space-y-2 px-3 pb-2.5">
+      {actions.map(({ label, hint, secondary, icon: Icon, onClick }) => <div key={label}>
+        {hint && <p className="mb-1.5 text-xs font-medium text-amber-800 dark:text-amber-300">{hint}</p>}
+        <Button type="button" size="sm" variant={secondary ? 'outline' : undefined} className="h-auto min-h-8 w-full whitespace-normal" disabled={busy} onClick={onClick}>
+          <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />{label}
+        </Button>
+      </div>)}
+      {runs.length > 0 && <ul className="space-y-2" aria-label={`Test Run của ${group.name}`}>
+        {runs.map(({ run, item, total, complete }) => <li key={idOf(run)}>
+          <Button type="button" size="sm" variant="outline" className="h-auto w-full justify-start gap-2 px-2.5 py-1.5 text-left whitespace-normal" onClick={() => onOpenRun(run, item)}>
+            <PlayCircle aria-hidden="true" className="h-4 w-4 shrink-0 text-violet-700 dark:text-violet-300" />
+            <span className="min-w-0">
+              <span className="block break-words">{runs.length === 1 ? 'Mở Test Run' : run.name}</span>
+              <span className="block text-[11px] font-normal text-slate-600 dark:text-slate-300">{run.executionMode || 'Manual'} · {complete}/{total} có kết quả</span>
+            </span>
+          </Button>
+        </li>)}
+      </ul>}
     </div>}
     {moveControls && <div className="flex items-center gap-2 border-t border-violet-200/80 px-3 py-2 dark:border-violet-900">
       <button type="button" draggable={!moveControls.busy} disabled={moveControls.busy} aria-label={`Kéo Suite ${group.name}`} title="Kéo Suite sang cột được viền tím hoặc chọn cột bên cạnh"
@@ -130,18 +146,18 @@ function SuiteCaseBoard({ items, overview, selected, cardProps, columnProps }) {
   </div>
 }
 
-function BoardColumn({ column, items, selected, onSelect, onOpen, onMove, onOpenRun, dragging, onDragStart, onDragEnd, onDrop, readOnly, scheduling }) {
+function BoardColumn({ column, items, selected, onSelect, onOpen, onMove, dragging, onDragStart, onDragEnd, onDrop, readOnly, scheduling }) {
   const isDropTarget = Boolean(!readOnly && !scheduling && dragging && allowedNext[dragging.status]?.includes(column.id))
   return <section data-column={column.id} onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = isDropTarget ? 'move' : 'none' }} onDrop={(event) => { event.preventDefault(); const id = event.dataTransfer.getData('text/plain'); if (id) onDrop(id, column.id) }} className={cn('flex h-full min-h-0 w-[260px] shrink-0 flex-col overflow-hidden rounded-xl border shadow-sm transition xl:w-0 xl:min-w-[200px] xl:flex-1 dark:border-slate-800 dark:bg-[#141519]', column.border, column.surface, isDropTarget && 'border-violet-400 bg-violet-50/80 ring-2 ring-violet-300 dark:bg-violet-950/20')}>
     <div className={cn('flex h-12 items-center gap-2 border-b bg-gradient-to-r px-3 dark:border-slate-800 dark:from-slate-800 dark:to-slate-900', column.border, column.header)}><span className={cn('h-2.5 w-2.5 rounded-full shadow-sm ring-4 ring-white/70', column.color)} /><h2 className="text-xs font-bold text-slate-800 dark:text-slate-100">{column.label}</h2><span className={cn('ml-auto min-w-6 rounded-full px-2 py-0.5 text-center text-[10px] font-bold shadow-sm', column.count)}>{items.length}</span></div>
     <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2.5">
-      {items.map((item) => <BoardCard key={item._id} item={item} selected={selected.includes(item._id)} onSelect={onSelect} onOpen={onOpen} onMove={onMove} onOpenRun={onOpenRun} onDragStart={onDragStart} onDragEnd={onDragEnd} readOnly={readOnly} scheduling={scheduling} />)}
+      {items.map((item) => <BoardCard key={item._id} item={item} selected={selected.includes(item._id)} onSelect={onSelect} onOpen={onOpen} onMove={onMove} onDragStart={onDragStart} onDragEnd={onDragEnd} readOnly={readOnly} scheduling={scheduling} />)}
       {!items.length && <div className={cn('grid min-h-28 place-items-center rounded-lg border border-dashed px-4 text-center text-xs font-medium', column.empty, 'dark:border-slate-700 dark:bg-slate-900/30 dark:text-slate-500')}>{isDropTarget ? `Thả thẻ vào ${column.label}` : 'Chưa có Test Case'}</div>}
     </div>
   </section>
 }
 
-function BoardCard({ item, selected, onSelect, onOpen, onMove, onOpenRun, backlogOnly = false, readOnly = false, scheduling = false, onDragStart, onDragEnd }) {
+function BoardCard({ item, selected, onSelect, onOpen, onMove, backlogOnly = false, readOnly = false, scheduling = false, onDragStart, onDragEnd }) {
   const testCase = item.testCase || {}
   const statusMeta = columns.find((column) => column.id === item.status) || columns[0]
   const result = executionResultBadges[item.executionResult]
@@ -160,7 +176,6 @@ function BoardCard({ item, selected, onSelect, onOpen, onMove, onOpenRun, backlo
     <div className="mt-3 flex flex-wrap gap-1.5"><Badge tone={priorityTone[testCase.priority] || 'slate'}>{testCase.priority}</Badge>{result && <Badge tone={result[1]}>{result[0]}</Badge>}{item.reviewState !== 'Approved' && <Badge tone="red">Cần duyệt lại</Badge>}{item.labels?.slice(0, 2).map((label) => <span key={label._id} className="inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[9px]"><span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: label.color }} />{label.name}</span>)}</div>
     <div className="mt-3 flex items-center gap-3 border-t border-slate-100 pt-2.5 text-xs font-medium text-slate-600 dark:border-slate-800 dark:text-slate-400"><span className="flex items-center gap-1"><Clock3 className="h-3 w-3 text-blue-500" />{item.estimate || testCase.estimatedTime || 0}m</span><span className="flex items-center gap-1"><CheckSquare2 className="h-3 w-3 text-emerald-500" />{testCase.testSteps?.length || 0}</span><button type="button" className="ml-auto flex min-w-0 items-center gap-1 rounded px-1 py-0.5 hover:bg-violet-50 hover:text-violet-700" onClick={() => onOpen(item)}>{item.assignee ? <><Avatar user={item.assignee} className="h-5 w-5 text-[7px]" /><span className="max-w-20 truncate">{item.assignee.fullName}</span></> : <><UserRound className="h-3.5 w-3.5 text-violet-500" /><span>Phân công</span></>}</button></div>
     {item.dueDate && <p className="mt-2 text-xs font-medium text-slate-600 dark:text-slate-300">Hạn thực hiện · {formatDate(item.dueDate)}</p>}
-    {item.testRun && !readOnly && <Button type="button" size="sm" variant="outline" className="mt-2 w-full" onClick={() => onOpenRun(item.testRun, item)}><PlayCircle className="h-4 w-4" />Mở Test Run</Button>}
     {canPrepareCase(item) && <div className="mt-2"><Badge tone="amber">Chưa có Test Run</Badge></div>}
     {!readOnly && !scheduling && <label className="mt-2 block"><span className="sr-only">Chuyển trạng thái</span><select className="h-8 w-full rounded-md border border-slate-200 bg-slate-50 px-2 text-[10px] font-semibold text-slate-700 outline-none transition hover:border-violet-300 focus:border-violet-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300" value={item.status} onChange={(event) => onMove(item, event.target.value)}><option value={item.status}>{columns.find((column) => column.id === item.status)?.label}</option>{(allowedNext[item.status] || []).map((status) => <option key={status} value={status}>{columns.find((column) => column.id === status)?.label}</option>)}</select></label>}
   </article>
@@ -187,8 +202,7 @@ export default function KanbanBoardPage({ embeddedProject = '' }) {
   const [detail, setDetail] = useState(null)
   const suiteViewId = searchParams.get('openSuite')
   const [suiteMoveRequest, setSuiteMoveRequest] = useState(null)
-  const [planOpen, setPlanOpen] = useState(false)
-  const [planSuite, setPlanSuite] = useState('')
+  const [planScope, setPlanScope] = useState(null)
   const [planForm, setPlanForm] = useState({ runName: '', environment: 'Staging', executionMode: 'Manual', testEnvironment: '', buildLabel: '', browser: 'Chrome', operatingSystem: '', device: '' })
   const [editForm, setEditForm] = useState(null)
   const [cycleOpen, setCycleOpen] = useState(false)
@@ -213,7 +227,9 @@ export default function KanbanBoardPage({ embeddedProject = '' }) {
   const boardQuery = useQuery({ queryKey: boardKey, queryFn: () => boardApi.get({ project: activeProject, cycle: activeCycle }), enabled: Boolean(activeProject), refetchInterval: 10000 })
   const membersQuery = useQuery({ queryKey: ['members', activeProject], queryFn: () => catalogApi.members(activeProject), enabled: Boolean(activeProject) })
   const labelsQuery = useQuery({ queryKey: ['labels', activeProject], queryFn: () => agileApi.labels(activeProject), enabled: Boolean(activeProject) })
-  const environmentsQuery = useQuery({ queryKey: ['test-environments', activeProject], queryFn: () => automationLabApi.environments(activeProject), enabled: Boolean(activeProject && planOpen) })
+  const openPlan = planScope?.project === activeProject && planScope?.cycle === activeCycle ? planScope : null
+  const planItems = openPlan ? (boardQuery.data?.items || []).filter((item) => openPlan.itemIds.includes(item._id)) : []
+  const environmentsQuery = useQuery({ queryKey: ['test-environments', activeProject], queryFn: () => automationLabApi.environments(activeProject), enabled: Boolean(openPlan) })
 
   const refresh = () => { queryClient.invalidateQueries({ queryKey: ['cycles'] }); queryClient.invalidateQueries({ queryKey: ['cycle-planning-source'] }); return queryClient.invalidateQueries({ queryKey: ['kanban-board'] }) }
   const createCycle = useMutation({
@@ -299,15 +315,17 @@ export default function KanbanBoardPage({ embeddedProject = '' }) {
     onSettled: refresh,
   })
   const planMutation = useMutation({
-    mutationFn: () => boardApi.createPlan({
-      project: activeProject, cycle: activeCycle, boardItemIds: selectedItems.map((item) => item._id),
+    mutationFn: ({ scope, items }) => boardApi.createPlan({
+      project: scope.project, cycle: scope.cycle,
+      boardItemIds: items.map((item) => item._id),
       ...planForm, name: planForm.runName.trim(), runName: planForm.runName.trim(),
     }),
-    onSuccess: async () => {
-      await refresh()
-      setPlanOpen(false)
-      setSelected([])
-      toast.success(`Đã tạo Test Run cho ${planSuite}`)
+    onSuccess: ({ plan, run, reused }, { scope, items }) => {
+      refresh()
+      queryClient.invalidateQueries({ queryKey: ['e2e-runs', scope.project] })
+      setPlanScope(null)
+      toast.success(reused ? 'Đã mở Test Run hiện có' : `Đã tạo Test Run cho ${scope.suiteName}`)
+      openRun(run, { testPlan: plan, testCase: items[0]?.testCase }, scope.project)
     },
     onError: (error) => toast.error('Không thể tạo kế hoạch chạy', { description: error.message }),
   })
@@ -345,31 +363,30 @@ export default function KanbanBoardPage({ embeddedProject = '' }) {
       (!runtime.targetUrl || runtime.targetUrl === selectedEnvironment.targetUrl)
       && (runtime.environmentId == null || runtime.environmentId === selectedEnvironment._id)))
   }
-  const openRun = (run, item = selectedItems[0]) => {
-    const query = new URLSearchParams({ project: activeProject, step: 'execution', run: idOf(run) })
+  const openRun = (run, item, project = activeProject) => {
+    const query = new URLSearchParams({ project, step: 'execution', run: idOf(run) })
     const profile = item?.testPlan?.systemProfile || item?.testCase?.e2e?.systemProfile
     if (profile) query.set('profile', idOf(profile))
     navigate(`/test-execution?${query.toString()}`)
   }
   const toggleSelect = (id) => setSelected((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])
   const openDetail = (item) => { setDetail(item); setEditForm(toEditForm(item)) }
-  const preparePlan = (items, suiteName) => {
-    if (!canExecute || !hasCycleColumns) return toast.info('Chọn Test Cycle chứa case trước khi chuẩn bị thực thi.')
-    if (items.some((item) => idOf(item.cycle) !== activeCycle || !canPrepareCase(item))) {
-      return toast.info('Chọn Test Case đã duyệt ở Todo và chưa có kế hoạch thực thi.')
-    }
-    setSelected(items.map((item) => item._id))
-    setPlanForm((current) => ({ ...current, executionMode: 'Manual', runName: suiteName }))
-    setPlanSuite(suiteName)
-    setDetail(null)
-    setPlanOpen(true)
+  const preparePlan = (items, suiteName, manualRunIds) => {
+    const itemIds = items.map((item) => item._id)
+    setPlanScope({ project: activeProject, cycle: activeCycle, suiteName, itemIds, selectedIds: itemIds })
+    setPlanForm((current) => ({
+      ...current,
+      executionMode: manualRunIds ? 'Automation' : 'Manual',
+      runName: manualRunIds ? `${suiteName} · Automation` : suiteName,
+      manualRunIds,
+    }))
   }
   const requestMove = (item, status) => {
     if (!canExecute || moveBusy) return
     if (!hasCycleColumns) return toast.info('Chọn case rồi dùng “Đưa vào Test Cycle” để xếp lịch.')
     if (status === 'Backlog' && (item.testPlan || item.testRun)) return toast.info('Case đã có kế hoạch thực thi trong Cycle.')
     if (!allowedNext[item.status]?.includes(status)) return toast.error('Hãy chuyển thẻ lần lượt theo các bước của quy trình.')
-    if (status === 'InProgress' && !item.testRun) return toast.info('Chọn case rồi bấm “Chuẩn bị thực thi” ở đầu màn hình Suite để tạo Test Run.')
+    if (status === 'InProgress' && !item.testRun) return toast.info('Về Test Board và bấm “Chuẩn bị thực thi” trên thẻ Suite để tạo Test Run.')
     moveMutation.mutate({ item, status })
   }
   const dropCard = (id, status) => {
@@ -432,38 +449,46 @@ export default function KanbanBoardPage({ embeddedProject = '' }) {
       ? { ...item, status: moveTarget.id, cycle: moveTarget.id === 'Backlog' ? null : activeCycle }
       : item),
   }, activeCycle)
-  const suiteAction = (group) => {
+  const suiteActions = (group) => {
     const items = scopeItems(group)
-    if (!canExecute) return null
+    if (!canExecute) return []
     if (activeCycle === 'backlog' || (hasCycleColumns && items.every((item) => !item.cycle))) {
       const eligible = items.filter((item) => item.status === 'Backlog' && !item.cycle && isApprovedCase(item))
-      return eligible.length ? {
+      return eligible.length ? [{
         label: 'Xếp lịch Suite',
-        schedule: true,
+        icon: CalendarDays,
         onClick: () => openSuite(group, 'backlog', eligible.map((item) => item._id)),
-      } : null
+      }] : []
     }
-    if (!hasCycleColumns) return null
-    const hasCaseSelection = suiteViewId === group.id && selectedItems.length > 0
-    const preparationScope = hasCaseSelection ? selectedItems : items
-    const unprepared = preparationScope.filter(canPrepareCase)
-    if (unprepared.length) return {
+    if (!hasCycleColumns) return []
+    const actions = []
+    const unprepared = items.filter(canPrepareCase)
+    if (unprepared.length) actions.push({
       label: 'Chuẩn bị thực thi',
-      hint: hasCaseSelection ? `${unprepared.length}/${selectedItems.length} case đã chọn chưa có Test Run` : `${unprepared.length} case chưa có Test Run`,
+      hint: `${unprepared.length} case chưa có Test Run`,
+      icon: PlayCircle,
       onClick: () => preparePlan(unprepared, group.name),
-    }
-    const startable = preparationScope.filter((item) => item.status === 'Todo' && item.testRun)
-    if (startable.length) return {
+    })
+    const startable = items.filter((item) => item.status === 'Todo' && item.testRun)
+    if (startable.length) actions.push({
       label: 'Bắt đầu thực thi',
+      icon: PlayCircle,
+      secondary: actions.length > 0,
       onClick: () => setSuiteMoveRequest({
         id: group.id, from: suiteBoardColumn(group, activeCycle), status: 'InProgress', cycle: activeCycle, project: activeProject,
         startIds: startable.map((item) => item._id),
       }),
-    }
-    return null
+    })
+    const manualItems = items.filter((item) => item.status !== 'Backlog' && isApprovedCase(item) &&
+      item.testPlan && item.testRun && (item.testRun.executionMode || 'Manual') === 'Manual')
+    if (manualItems.length) actions.push({
+      label: `Tạo lượt Automation · ${manualItems.length} case`,
+      icon: PlayCircle,
+      secondary: true,
+      onClick: () => preparePlan(manualItems, group.name, [...new Set(manualItems.map((item) => idOf(item.testRun)))]),
+    })
+    return actions
   }
-  const openedSuiteAction = openedGroup ? suiteAction(openedGroup) : null
-  const openedSuiteRuns = suiteRunProgress(suiteItems)
   const selectableSuiteItems = suiteItems.filter((item) => activeCycle !== 'backlog' || (!item.cycle && item.status === 'Backlog' && isApprovedCase(item)))
   const wholeSuiteSelected = selectableSuiteItems.length > 0 && selectableSuiteItems.every((item) => selected.includes(item._id))
   const saveDetail = () => {
@@ -497,17 +522,8 @@ export default function KanbanBoardPage({ embeddedProject = '' }) {
         <div className="flex flex-wrap gap-2">
           {canExecute && activeCycle !== 'all' && selectableSuiteItems.length > 0 && <Button type="button" size="sm" variant="outline" aria-pressed={wholeSuiteSelected}
             onClick={() => setSelected(wholeSuiteSelected ? [] : selectableSuiteItems.map((item) => item._id))}>{wholeSuiteSelected ? 'Bỏ chọn tất cả' : 'Chọn cả Suite'}</Button>}
-          {openedSuiteAction && <div className="flex flex-wrap items-center gap-2">
-            {openedSuiteAction.hint && <Badge tone="amber">{openedSuiteAction.hint}</Badge>}
-            <Button type="button" size="sm" disabled={moveBusy} onClick={openedSuiteAction.onClick}>{openedSuiteAction.label}</Button>
-          </div>}
         </div>
       </div>}
-      {openedSuiteRuns.length > 0 && <ul className="flex max-h-24 flex-wrap gap-2 overflow-auto" aria-label="Test Run của Suite">
-        {openedSuiteRuns.map(({ run, total, complete }) => <li key={idOf(run)}>
-          <Button type="button" size="sm" variant="outline" onClick={() => openRun(run, suiteItems.find((item) => idOf(item.testRun) === idOf(run)))}><PlayCircle className="h-4 w-4" />{run.name} · {complete}/{total} có kết quả</Button>
-        </li>)}
-      </ul>}
     </section>}
     {!suiteViewId && <section className="flex min-h-20 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-violet-200 border-l-4 border-l-violet-600 bg-gradient-to-r from-violet-100 via-indigo-50 to-sky-50 px-5 py-3 shadow-sm dark:border-slate-800 dark:from-violet-950/35 dark:via-indigo-950/20 dark:to-slate-900">
       <div className="min-w-0">
@@ -518,7 +534,7 @@ export default function KanbanBoardPage({ embeddedProject = '' }) {
         <p className="mt-1.5 text-sm font-medium text-slate-600 dark:text-slate-300">
           {activeCycle === 'all' ? 'Chọn Backlog hoặc một Test Cycle để phân công và chuẩn bị chạy.'
             : activeCycle === 'backlog' ? 'Chỉ hiện Suite còn Test Case chưa được gán vào Test Cycle. Các case đã lên lịch có trong Tổng quan mọi Cycle.'
-            : canExecute ? 'Mở thẻ để quản lý Test Case. Kéo Suite hoặc chọn cột để xem trước các case sẽ chuyển.'
+            : canExecute ? 'Chuẩn bị và mở Test Run ngay trên thẻ Suite. Kéo Suite hoặc chọn cột để xem trước các case sẽ chuyển.'
                 : 'Bấm thẻ Suite để xem Test Case và trạng thái trong Cycle.'}
         </p>
       </div>
@@ -535,7 +551,7 @@ export default function KanbanBoardPage({ embeddedProject = '' }) {
       : boardQuery.isError ? <Card className="m-5 p-8 text-center text-rose-600">{boardQuery.error.message}</Card>
       : suiteViewId ? openedGroup
         ? <SuiteCaseBoard items={suiteItems} overview={activeCycle === 'all'} selected={selected}
-          cardProps={{ onSelect: toggleSelect, onOpen: openDetail, onMove: requestMove, onOpenRun: openRun, onDragStart: setDragging, onDragEnd: () => setDragging(null) }}
+          cardProps={{ onSelect: toggleSelect, onOpen: openDetail, onMove: requestMove, onDragStart: setDragging, onDragEnd: () => setDragging(null) }}
           columnProps={{ dragging, onDrop: dropCard, readOnly: !canExecute, scheduling: activeCycle === 'backlog' }} />
         : <div className="m-5"><EmptyState title="Suite không có Test Case trong phạm vi này" description="Chọn Backlog hoặc một Test Cycle khác để tìm các case của Suite." /></div>
       : !visibleGroups.length ? <div className="m-5"><EmptyState title="Chưa có Suite trong phạm vi này" description="Bàn giao Suite từ Hoàn tất & xuất file, hoặc đổi bộ lọc để xem các Suite đã có." /></div>
@@ -562,7 +578,8 @@ export default function KanbanBoardPage({ embeddedProject = '' }) {
             </header>
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
               {suites.map((group) => <SuiteBoardCard key={group.id} group={{ ...group, items: scopeItems(group) }} onOpen={() => openSuite(group)}
-                primaryAction={suiteAction(group)} unscheduledCount={group.items.filter((item) => !item.cycle).length}
+                actions={suiteActions(group)} onOpenRun={openRun} busy={moveBusy || planMutation.isPending}
+                unscheduledCount={group.items.filter((item) => !item.cycle).length}
                 moveControls={canMoveSuites ? {
                   status: column.id,
                   busy: moveBusy,
@@ -577,7 +594,8 @@ export default function KanbanBoardPage({ embeddedProject = '' }) {
         })}
       </div>
       : <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5">{visibleGroups.map((group) =>
-        <SuiteBoardCard key={group.id} group={group} onOpen={() => openSuite(group)} primaryAction={suiteAction(group)} />)}</div>}
+        <SuiteBoardCard key={group.id} group={group} onOpen={() => openSuite(group)}
+          actions={suiteActions(group)} onOpenRun={openRun} busy={moveBusy || planMutation.isPending} />)}</div>}
 
     <Dialog open={Boolean(moveGroup)} onOpenChange={(open) => { if (!open) setSuiteMoveRequest(null) }}
       title={moveGroup ? `Chuyển Suite ${moveGroup.name}` : 'Chuyển Suite'}
@@ -620,10 +638,14 @@ export default function KanbanBoardPage({ embeddedProject = '' }) {
     </Dialog>
     <Dialog open={Boolean(detail)} onOpenChange={(open) => !open && setDetail(null)} title={detail?.testCase?.title || 'Chi tiết Test Case'} description={detail ? `TC-${idOf(detail.testCase).slice(-6).toUpperCase()} · ${detail.status}` : ''} className="max-w-4xl">{detail && editForm && <div className="grid gap-6 lg:grid-cols-[1.3fr_.8fr]"><section><div className="flex flex-wrap gap-2"><Badge tone={priorityTone[detail.testCase.priority]}>{detail.testCase.priority}</Badge><Badge tone={detail.reviewState === 'Approved' ? 'green' : 'red'}>{detail.reviewState}</Badge>{detail.testPlan && <Badge tone="blue">{detail.testPlan.name}</Badge>}</div><div className="mt-4 rounded-xl border border-violet-200 bg-violet-50/60 p-4 dark:border-violet-900 dark:bg-violet-950/20"><p className="text-sm font-semibold">Script tự động</p><div className="mt-2 flex flex-wrap gap-2"><Button asChild size="sm" variant="ghost"><Link to={`/automation?project=${activeProject}&testCase=${idOf(detail.testCase)}`}>{detail.executionReadiness?.automationReady ? 'Mở Automation Workspace' : 'Tạo / duyệt script'}</Link></Button></div><p className="mt-2 text-xs text-slate-500">{detail.executionReadiness?.automationReason}</p></div><p className="mt-4 text-sm leading-6 text-slate-600 dark:text-slate-300">{detail.testCase.description || 'Không có mô tả.'}</p><h3 className="mt-5 text-xs font-bold uppercase tracking-wider text-slate-400">Test Steps</h3><div className="mt-2 max-h-80 space-y-2 overflow-auto">{detail.testCase.testSteps?.map((step, index) => <div key={index} className="rounded-lg border p-3 dark:border-slate-700"><div className="flex gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-violet-100 text-[10px] font-bold text-violet-700">{index + 1}</span><div><p className="text-xs font-medium">{step.action}</p><p className="mt-1 text-[11px] text-slate-500"><strong>Expected:</strong> {step.expectedResult}</p></div></div></div>)}</div></section><aside className="space-y-4 rounded-xl bg-slate-50 p-4 dark:bg-slate-900"><div><p className="text-sm font-semibold text-slate-800 dark:text-slate-100">Thuộc tính có thể chỉnh sửa</p><p className="mt-1 text-xs text-slate-500">Phân công người thực hiện và cập nhật kế hoạch cho thẻ này.</p></div><label><span className="label">Test Cycle</span><Select value={editForm.cycle} disabled={!canExecute || !canRescheduleCase(detail)} onChange={(event) => setEditForm({ ...editForm, cycle: event.target.value })}><option value="">Backlog chưa lên lịch</option>{visibleCycles.filter((cycle) => ['Active', 'Planning'].includes(cycle.status) || cycle._id === idOf(detail.cycle)).map((cycle) => <option key={cycle._id} value={cycle._id}>{cycle.name}</option>)}</Select></label><label><span className="label">Assignee</span><Select value={editForm.assignee} onChange={(event) => setEditForm({ ...editForm, assignee: event.target.value })}><option value="">Chưa phân công</option>{membersQuery.data?.map((member) => <option key={member._id} value={member._id}>{member.fullName}</option>)}</Select></label><label><span className="label">Estimate (phút)</span><Input type="number" min="0" value={editForm.estimate} onChange={(event) => setEditForm({ ...editForm, estimate: event.target.value })} /></label><label><span className="label">Due date</span><Input type="date" value={editForm.dueDate} onChange={(event) => setEditForm({ ...editForm, dueDate: event.target.value })} /></label><div><span className="label">Labels</span><div className="space-y-2">{labelsQuery.data?.map((label) => <label key={label._id} className="flex items-center gap-2 text-xs"><input type="checkbox" checked={editForm.labels.includes(label._id)} onChange={() => setEditForm({ ...editForm, labels: editForm.labels.includes(label._id) ? editForm.labels.filter((id) => id !== label._id) : [...editForm.labels, label._id] })} /><span className="h-2 w-2 rounded-full" style={{ backgroundColor: label.color }} />{label.name}</label>)}</div></div><Button className="w-full" disabled={!canExecute || updateMutation.isPending} onClick={saveDetail}>{updateMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}Lưu thuộc tính</Button></aside></div>}</Dialog>
 
-    <RunPreparationDialog open={planOpen} onOpenChange={setPlanOpen} suiteName={planSuite}
-      project={activeProject} items={selectedItems} form={planForm} onFormChange={setPlanForm}
-      readyEnvironments={readyEnvironments} isAutomationReady={isAutomationReady} onKeepAutomationCases={setSelected}
-      pending={planMutation.isPending} onCreate={() => planMutation.mutate()} />
+    {openPlan && <RunPreparationDialog open onOpenChange={(open) => { if (!open && !planMutation.isPending) setPlanScope(null) }}
+      suiteName={openPlan.suiteName} items={planItems} selectedIds={openPlan.selectedIds}
+      onSelectionChange={(selectedIds) => setPlanScope((current) => ({ ...current, selectedIds }))}
+      form={planForm} onFormChange={setPlanForm} readyEnvironments={readyEnvironments} isAutomationReady={isAutomationReady}
+      pending={planMutation.isPending} onCreate={() => planMutation.mutate({
+        scope: openPlan,
+        items: planItems.filter((item) => openPlan.selectedIds.includes(item._id)),
+      })} />}
   </main>
 }
 

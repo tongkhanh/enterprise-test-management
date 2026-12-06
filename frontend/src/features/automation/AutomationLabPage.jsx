@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, Bot, Box, Check, ChevronDown, CircleStop, CloudCog, Code2, Copy, Download, Github, Globe2, Pencil, Play, Rocket, Server, Settings2, ShieldCheck, Workflow, X } from 'lucide-react'
+import { Activity, Bot, Box, Check, CircleStop, CloudCog, Code2, Copy, Download, Github, Globe2, Pencil, Play, Rocket, Server, Settings2, ShieldCheck, Workflow, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Link, useSearchParams } from 'react-router-dom'
 import { automationLabApi, executionApi, testCaseApi, workspaceApi } from '@/api/client'
@@ -160,6 +160,8 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
     .sort((a, b) => Number(Boolean(scriptGroups.get(`${b._id}:${scriptForm.engine}`)?.approved.length)) - Number(Boolean(scriptGroups.get(`${a._id}:${scriptForm.engine}`)?.approved.length)))
   const scriptCases = availableScriptCases.filter((item) => !selectedSuite || suiteId(item) === selectedSuite)
   const selectableScriptCases = scriptCases.filter((item) => ['Approved', 'Active'].includes(item.status))
+  const selectableCaseCount = selectableScriptCases.length
+  const allCasesSelected = selectableCaseCount > 0 && selectedCases.length === selectableCaseCount
   const requestedCase = search.get('testCase')
   useEffect(() => {
     if (!requestedCase) {
@@ -384,7 +386,7 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
 
     {!embedded && ['scripts', 'runs'].includes(activeSection) && <Card className={`automation-script overflow-hidden shadow-none dark:border-slate-800 ${activeSection === 'runs' ? 'border-emerald-200' : 'border-violet-200'}`}><div className={`flex flex-wrap items-center justify-between gap-4 border-b px-5 py-4 dark:border-slate-800 ${activeSection === 'runs' ? 'border-emerald-200/70 bg-emerald-100/60 dark:bg-emerald-950/25' : 'border-violet-200/70 bg-violet-100/60 dark:bg-violet-950/25'}`}><div className="flex items-center gap-3"><span className={`grid h-10 w-10 place-items-center rounded-xl text-white shadow-sm ${activeSection === 'runs' ? 'bg-emerald-600' : 'bg-violet-600'}`}>{activeSection === 'runs' ? <Rocket className="h-5 w-5" /> : <Code2 className="h-5 w-5" />}</span><SectionTitle title={activeSection === 'runs' ? 'Chạy automation & kết quả' : 'Chuẩn bị Test Script'} description={activeSection === 'runs' ? 'Chạy script đã duyệt, theo dõi runner và xem evidence.' : 'Chọn Test Case, sinh script và kiểm tra trước khi gửi duyệt.'} /></div><div className="flex flex-wrap gap-2">{activeSection === 'scripts' && <Button asChild variant="outline"><Link to={`/test-scripts?project=${activeProject}`}>Thư viện Test Script</Link></Button>}{returnRun && <Button asChild variant="outline"><Link to={`/test-execution?${runParams}`}>Quay lại Test Run</Link></Button>}</div></div><div className="p-5">
       {activeSection === 'scripts' && <>
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white/90 dark:border-slate-800 dark:bg-slate-950/50">
+      <div className="overflow-hidden rounded-xl border border-indigo-200 bg-slate-50/90 dark:border-indigo-900 dark:bg-slate-950/50">
         <div className="space-y-4 border-b border-slate-200 p-4 sm:p-5 dark:border-slate-800">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,0.8fr)]">
             {suites.length === 1 ? (
@@ -425,20 +427,32 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
               </Select>
             </label>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-100 px-4 py-3 text-indigo-950 dark:border-indigo-800 dark:bg-indigo-950/65 dark:text-indigo-100">
             <div>
-              <p className="text-sm font-bold">Đã chọn {selectedCases.length}/{selectableScriptCases.length} Test Case</p>
-              {generationBlocker && <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">{generationBlocker}</p>}
+              <p className="text-sm font-bold">Đã chọn {selectedCases.length}/{selectableCaseCount} Test Case</p>
+              {returnRun && <p className="mt-1 text-xs text-indigo-900 dark:text-indigo-200">
+                Phạm vi: các Test Case của Suite trong Test Run hiện tại.
+                {requestedCase && !allCasesSelected && selectedCases.length === 1 && selectedCases.includes(requestedCase) && ' Case bạn mở từ Test Run được chọn sẵn.'}
+              </p>}
+              {generationBlocker && <p className="mt-1 max-w-prose text-sm text-indigo-900 dark:text-indigo-200">{generationBlocker}</p>}
             </div>
-            <Button disabled={Boolean(generationBlocker) || checkInputs.isPending || bulkGenerate.isPending} onClick={() => bulkGenerate.mutate()}>
-              <Code2 className="h-4 w-4" />{bulkGenerate.isPending ? 'Đang đọc giao diện…' : 'Sinh script'}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex min-h-10 items-center gap-2 rounded-lg bg-indigo-50 px-3 text-sm font-semibold dark:bg-indigo-950">
+                <input type="checkbox" className="h-4 w-4 accent-violet-600" disabled={!selectedSuite || !selectableCaseCount} checked={allCasesSelected} onChange={(event) => {
+                  autoSelectedCase.current = null
+                  setSelectedCases(event.target.checked ? selectableScriptCases.map((item) => item._id) : [])
+                }} />
+                Chọn tất cả{selectedSuite && selectableCaseCount > 0 ? ` ${selectableCaseCount}` : ''} Test Case
+              </label>
+              <Button disabled={Boolean(generationBlocker) || checkInputs.isPending || bulkGenerate.isPending} onClick={() => bulkGenerate.mutate()}>
+                <Code2 className="h-4 w-4" />{bulkGenerate.isPending ? 'Đang đọc giao diện…' : 'Sinh script'}
+              </Button>
+            </div>
           </div>
-          {selectedSuite && generationEnvironment && selectedCases.length > 0 && <details open className="group rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-900/70">
-            <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-sm font-semibold [&::-webkit-details-marker]:hidden">
-              <Settings2 className="h-4 w-4 text-violet-600 dark:text-violet-300" />Chuẩn bị đầu vào cho Test Case đã chọn
-              <ChevronDown className="ml-auto h-4 w-4 text-slate-500 transition-transform group-open:rotate-180" />
-            </summary>
+          {selectedSuite && generationEnvironment && selectedCases.length > 0 && <div className="overflow-hidden rounded-xl border border-indigo-200 dark:border-indigo-800">
+            <h2 className="flex items-center gap-3 bg-gradient-to-r from-indigo-700 to-violet-700 px-4 py-3 text-base font-bold text-white">
+              <Settings2 aria-hidden="true" className="h-5 w-5 shrink-0 text-indigo-100" />Chuẩn bị đầu vào cho Test Case đã chọn
+            </h2>
             <AutomationPreparation
               key={selectedSuite + ':' + generationEnvironment._id} project={activeProject} suite={selectedSuite}
               environment={generationEnvironment}
@@ -454,28 +468,37 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
               refreshEnvironment={() => { checkInputs.reset(); qc.invalidateQueries({ queryKey: ['test-environments', activeProject] }) }}
               openSecrets={() => { setSection('environment'); setSelectedEnv(generationEnvironment) }}
             />
-          </details>}
+          </div>}
           {!readyEnvironments.length && !envs.isPending && <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Chưa có môi trường sẵn sàng. Mở tab Môi trường để tạo hoặc kiểm tra lại kết nối.</p>}
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-          <label className="flex items-center gap-2 px-1 text-sm font-semibold">
-            <input type="checkbox" className="h-4 w-4 accent-violet-600" disabled={!selectedSuite || !selectableScriptCases.length} checked={Boolean(selectableScriptCases.length) && selectedCases.length === selectableScriptCases.length} onChange={(event) => {
-              autoSelectedCase.current = null
-              setSelectedCases(event.target.checked ? selectableScriptCases.map((item) => item._id) : [])
-            }} /> Chọn tất cả Test Case
-          </label>
-          {selectedLatestScripts.length > 0 && <div className="flex flex-wrap gap-1">
+        {selectedLatestScripts.length > 0 && <div className="flex flex-wrap gap-1 border-b border-indigo-200 bg-indigo-50 px-4 py-3 text-indigo-950 dark:border-indigo-900 dark:bg-indigo-950/45 dark:text-indigo-100">
             <Button size="sm" variant="ghost" disabled={!selectedLatestScripts.some((item) => item.status !== 'Approved') || bulkValidate.isPending} onClick={() => bulkValidate.mutate()}><Check className="h-3.5 w-3.5" />Kiểm tra lại</Button>
             {canManage && <Button size="sm" variant="ghost" disabled={!reviewedCandidates.length || bulkReview.isPending} onClick={() => bulkReview.mutate()}><ShieldCheck className="h-3.5 w-3.5" />Duyệt ({reviewedCandidates.length})</Button>}
             <Button size="sm" variant="ghost" disabled={!selectedSuite || selectedLatestScripts.length !== selectedCases.length || exportSuite.isPending} onClick={() => exportSuite.mutate()}><Download className="h-4 w-4" />Xuất project ZIP</Button>
-          </div>}
-        </div>
+        </div>}
         {bulkGenerate.isPending && <div className="border-b border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-800 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-200"><span className="font-semibold">Đang xử lý:</span> phân tích giao diện → ghép action và selector → tạo assertion → kiểm tra cú pháp, cấu trúc.</div>}
         {generationSummary && !bulkGenerate.isPending && <div className="flex flex-wrap gap-x-5 gap-y-1 border-b border-emerald-200 bg-emerald-50 px-4 py-3 text-xs dark:border-emerald-900 dark:bg-emerald-950/20"><span className="font-semibold">Kết quả {generationSummary.total} Test Case:</span><span className="text-emerald-700 dark:text-emerald-300">{generationSummary.ready} đã sinh · cần chạy thử</span><span className="text-amber-700 dark:text-amber-300">{generationSummary.needsInput} cần bổ sung thông tin</span>{generationSummary.needsRepair > 0 && <span className="text-red-700 dark:text-red-300">{generationSummary.needsRepair} cần sửa script</span>}{generationSummary.failed > 0 && <span className="text-red-700 dark:text-red-300">{generationSummary.failed} không thể xử lý</span>}{generationSummary.errors?.map((item, index) => <p key={index} className="w-full text-red-700 dark:text-red-300"><b>{item.title}:</b> {item.message}</p>)}</div>}
-        <div className="hidden grid-cols-[44px_minmax(240px,1fr)_130px_230px_80px] gap-3 border-b border-violet-100 bg-white/50 px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-slate-400 md:grid dark:border-slate-800 dark:bg-slate-950/20"><span /><span>Test Case</span><span>Script hiện tại</span><span>Phê duyệt / Điều kiện chạy</span><span /></div>
+        <div className="hidden grid-cols-[44px_minmax(0,1fr)_100px_180px_56px] gap-3 border-b border-indigo-200 bg-indigo-100 px-4 py-2.5 text-xs font-bold text-indigo-950 md:grid lg:grid-cols-[44px_minmax(0,1fr)_130px_230px_80px] dark:border-indigo-900 dark:bg-indigo-950/70 dark:text-indigo-100"><span /><span>Test Case</span><span>Script hiện tại</span><span>Phê duyệt / Điều kiện chạy</span><span /></div>
         <div className="max-h-[420px] overflow-auto">
-          <p className="border-b border-violet-100 bg-violet-50 px-4 py-3 text-xs text-violet-900">Có {approvedScriptCount} revision đã duyệt trong project. Phê duyệt và điều kiện chạy được hiển thị riêng cho từng revision. Nếu “Chưa đủ”, bấm “Vì sao? Cần làm gì?” để xem hướng xử lý.</p>
-          {scriptCases.map((testCase) => { const group = scriptGroups.get(`${testCase._id}:${scriptForm.engine}`); const item = group?.latest; const runnable = group?.approved.find((candidate) => !candidate.scenarioIssues?.length && scriptMatchesCase(candidate, candidate.testCase) && scriptMatchesEnvironment(candidate, runTargetUrl)); const readiness = scriptReadiness(item); return <div key={testCase._id} className={`grid grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-3 border-b border-violet-100 px-4 py-3 last:border-0 md:grid-cols-[44px_minmax(240px,1fr)_130px_230px_80px] dark:border-slate-800 ${selectedCases.includes(testCase._id) ? 'bg-violet-50/80 dark:bg-violet-950/20' : 'hover:bg-white/60 dark:hover:bg-slate-900/40'}`}><input className="h-4 w-4" type="checkbox" aria-label={`Chọn ${testCase.title}`} checked={selectedCases.includes(testCase._id)} disabled={!selectedSuite || !['Approved', 'Active'].includes(testCase.status)} onChange={(e) => selectCaseManually(testCase._id, e.target.checked)} /><div className="min-w-0"><p className="truncate text-xs font-semibold">{testCase.title}</p><p className="mt-1 text-[11px] text-slate-400">{readiness.hint}</p>{runnable && runnable._id !== item?._id && <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-300">Revision {runnable.revision || 1} đã duyệt vẫn có thể chạy</p>}</div><div className="hidden text-xs text-slate-500 md:block">{item ? <><span className="font-semibold text-slate-700 dark:text-slate-200">{item.engine}</span><span className="block text-[11px]">Revision {item.revision || 1}</span></> : '—'}</div><ScriptStatus script={item} /><div className="col-start-2 md:col-auto">{item && <Button size="sm" variant="ghost" onClick={() => { if (!editorDirty || window.confirm('Bỏ các thay đổi chưa Validate?')) { setPreview(item); setEditorDirty(false) } }}>Mở</Button>}</div></div> })}
+          <p className="border-b border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100"><strong>{approvedScriptCount} revision đã duyệt</strong> trong project. Nếu điều kiện chạy báo “Chưa đủ”, bấm “Vì sao? Cần làm gì?” để xem hướng xử lý.</p>
+          {scriptCases.map((testCase) => {
+            const group = scriptGroups.get(`${testCase._id}:${scriptForm.engine}`)
+            const item = group?.latest
+            const runnable = group?.approved.find((candidate) => !candidate.scenarioIssues?.length && scriptMatchesCase(candidate, candidate.testCase) && scriptMatchesEnvironment(candidate, runTargetUrl))
+            const readiness = scriptReadiness(item)
+            const isSelected = selectedCases.includes(testCase._id)
+            return <div key={testCase._id} className={`grid grid-cols-[20px_minmax(0,1fr)] items-start gap-3 border-b border-indigo-100 px-4 py-3 last:border-0 md:grid-cols-[44px_minmax(0,1fr)_100px_180px_56px] lg:grid-cols-[44px_minmax(0,1fr)_130px_230px_80px] dark:border-indigo-900/70 ${isSelected ? 'bg-indigo-100/75 dark:bg-indigo-950/55' : 'odd:bg-indigo-50/50 hover:bg-indigo-50 dark:odd:bg-slate-900/45 dark:hover:bg-indigo-950/30'}`}>
+              <input className="mt-0.5 h-4 w-4 accent-indigo-600" type="checkbox" aria-label={`Chọn ${testCase.title}`} checked={isSelected} disabled={!selectedSuite || !['Approved', 'Active'].includes(testCase.status)} onChange={(e) => selectCaseManually(testCase._id, e.target.checked)} />
+              <div className="min-w-0">
+                <p className="break-words text-sm font-semibold text-indigo-950 dark:text-indigo-100">{testCase.title}</p>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{readiness.hint}</p>
+                {runnable && runnable._id !== item?._id && <p className="mt-1 text-xs font-medium text-emerald-700 dark:text-emerald-300">Revision {runnable.revision || 1} đã duyệt vẫn có thể chạy</p>}
+              </div>
+              <div className="hidden text-xs text-slate-600 md:block dark:text-slate-300">{item ? <><span className="font-semibold">{item.engine}</span><span className="block">Revision {item.revision || 1}</span></> : '—'}</div>
+              <div className="col-start-2 min-w-0 md:col-auto"><ScriptStatus script={item} /></div>
+              {item && <div className="col-start-2 md:col-auto"><Button size="sm" variant="ghost" onClick={() => { if (!editorDirty || window.confirm('Bỏ các thay đổi chưa Validate?')) { setPreview(item); setEditorDirty(false) } }}>Mở</Button></div>}
+            </div>
+          })}
           {!scriptCases.length && <p className="p-8 text-center text-xs text-slate-500">Không có Test Case đã duyệt trong phạm vi hiện tại.</p>}
         </div>
       </div>

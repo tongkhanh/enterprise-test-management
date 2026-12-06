@@ -227,11 +227,18 @@ const reorderColumn = async (req, res) => {
 const createPlanFromBoard = async (req, res) => {
   const {
     project, cycle, boardItemIds, name, environment = 'Staging',
-    executionMode = 'Manual', caseModes = [], testEnvironment,
+    executionMode = 'Manual', caseModes = [], testEnvironment, manualRunIds,
     buildLabel = '', browser = '', operatingSystem = '', device = '',
   } = req.body;
   if (!project || !Array.isArray(boardItemIds) || !boardItemIds.length) throw new AppError('Project và danh sách Board Item là bắt buộc.', 400);
   if (!['Manual', 'Automation'].includes(executionMode)) throw new AppError('Chọn Manual hoặc Automation cho Test Run.', 400);
+  const fromManual = manualRunIds !== undefined;
+  if (fromManual) {
+    if (executionMode !== 'Automation' || !cycle || !Array.isArray(manualRunIds) || !manualRunIds.length || manualRunIds.length > 100) {
+      throw new AppError('Chọn Test Cycle và Test Run Manual để tạo lượt Automation.', 400);
+    }
+    manualRunIds.forEach((id) => assertObjectId(id, 'Manual Test Run ID'));
+  }
   if (!Array.isArray(caseModes) || caseModes.some((entry) => !entry || !boardItemIds.map(String).includes(String(entry.boardItemId)) || entry.mode !== executionMode)) {
     throw new AppError('Mọi Test Case phải dùng phương thức đã chọn cho Test Run.', 400);
   }
@@ -241,12 +248,21 @@ const createPlanFromBoard = async (req, res) => {
     .populate('testCase', 'title status type automationCandidate executionProfile e2e.systemProfile updatedAt');
   if (items.length !== new Set(boardItemIds.map(String)).size) throw new AppError('Có Board Item không tồn tại trong Project.', 404);
   const existingRunIds = [...new Set(items.map((item) => String(item.testRun || '')).filter(Boolean))];
-  if (existingRunIds.length === 1 && items.every((item) => String(item.testRun || '') === existingRunIds[0])) {
+  if (!fromManual && existingRunIds.length === 1 && items.every((item) => String(item.testRun || '') === existingRunIds[0])) {
     const run = await TestRun.findById(existingRunIds[0]);
     const plan = run && await TestPlan.findById(run.testPlan);
     if (run && plan) return send(res, { plan, run, reused: true }, 200, { message: 'Các Test Case đã có Test Run. Mở lại Run hiện có.' });
   }
-  if (items.some((item) => item.testPlan || item.testRun)) throw new AppError('Một hoặc nhiều Test Case đã thuộc kế hoạch chạy. Hãy chọn riêng các Test Case chưa có Run, hoặc mở Run hiện có.', 409);
+  if (fromManual) {
+    const sourceRuns = await TestRun.find({ _id: { $in: existingRunIds }, executionMode: { $in: ['Manual', null] } }).select('testPlan').lean();
+    const plansByRun = new Map(sourceRuns.map((run) => [String(run._id), String(run.testPlan)]));
+    const sourceIds = new Set(manualRunIds.map(String));
+    if (items.some((item) => !sourceIds.has(String(item.testRun)) || !item.testPlan || plansByRun.get(String(item.testRun)) !== String(item.testPlan) || item.status === 'Backlog')) {
+      throw new AppError('Một số case không còn thuộc lượt Manual đã chọn. Hãy tải lại Test Board.', 409);
+    }
+  } else if (items.some((item) => item.testPlan || item.testRun)) {
+    throw new AppError('Một hoặc nhiều Test Case đã thuộc kế hoạch chạy. Hãy chọn riêng các Test Case chưa có Run, hoặc mở Run hiện có.', 409);
+  }
   const invalid = items.filter((item) => item.reviewState !== 'Approved' || !['Approved', 'Active'].includes(item.testCase?.status));
   if (invalid.length) throw new AppError('Chỉ có thể tạo Test Plan từ Test Case đang Approved.', 409, { invalidItems: invalid.map((item) => item._id) });
   if (cycle && items.some((item) => String(item.cycle || '') !== String(cycle))) throw new AppError('Các thẻ phải được gán vào Cycle đã chọn trước.', 409);
@@ -269,17 +285,17 @@ const createPlanFromBoard = async (req, res) => {
     if (!scriptsByCase.has(key)) scriptsByCase.set(key, []);
     scriptsByCase.get(key).push(script);
   });
-  const assignments = assignExecutionModes({
-    executionMode,
-    caseModes,
-    items: items.map((item) => ({
-      boardItemId: String(item._id),
-      boardItem: item,
-      readiness: deriveExecutionReadiness(item.testCase, scriptsByCase.get(String(item.testCase._id)) || []),
-    })),
-  });
+  const entries = items.map((item) => ({
+    boardItemId: String(item._id),
+    boardItem: item,
+    readiness: deriveExecutionReadiness(item.testCase, scriptsByCase.get(String(item.testCase._id)) || []),
+  }));
+  // A planned Automation run can receive approved scripts later, at execution time.
+  const assignments = executionMode === 'Automation'
+    ? { groups: { Manual: [], Automation: entries }, blocked: [] }
+    : assignExecutionModes({ executionMode, caseModes, items: entries });
   if (assignments.blocked.length) {
-    throw new AppError(selectedEnvironment ? 'Một số case thiếu revision đã duyệt phù hợp với môi trường đã chọn.' : 'Một số Test Case chưa sẵn sàng cho phương thức thực thi đã chọn.', 409, { blocked: assignments.blocked });
+    throw new AppError('Một số Test Case chưa sẵn sàng cho phương thức thực thi đã chọn.', 409, { blocked: assignments.blocked });
   }
 
   const session = await mongoose.startSession();
@@ -318,11 +334,29 @@ const createPlanFromBoard = async (req, res) => {
           automationScript: mode === 'Automation' ? entry.readiness.automationScript : null,
           result: 'NotRun',
         })), { session });
-        await BoardItem.updateMany(
-          { _id: { $in: group.map((entry) => entry.boardItem._id) } },
-          { $set: { testPlan: plan._id, testRun: run._id } },
-          { session },
-        );
+        const runLink = { testPlan: plan._id, testRun: run._id };
+        const linked = fromManual
+          ? await BoardItem.bulkWrite(group.map(({ boardItem }) => {
+            const move = boardItem.status !== 'Todo';
+            return { updateOne: {
+              filter: {
+                _id: boardItem._id, project, cycle, isArchived: false, reviewState: 'Approved',
+                testPlan: boardItem.testPlan, testRun: boardItem.testRun, status: boardItem.status,
+              },
+              update: move ? {
+                $set: { ...runLink, status: 'Todo', lastMovedBy: req.user._id },
+                $push: { statusHistory: { from: boardItem.status, to: 'Todo', movedBy: req.user._id, movedAt: now } },
+              } : { $set: runLink },
+            } };
+          }), { session })
+          : await BoardItem.updateMany(
+            { _id: { $in: group.map((entry) => entry.boardItem._id) }, testPlan: null, testRun: null },
+            { $set: runLink },
+            { session },
+          );
+        if (linked.matchedCount !== group.length) {
+          throw new AppError('Thông tin Test Run trên Board đã thay đổi. Hãy tải lại Test Board.', 409);
+        }
         runs.push(run);
       }
       result = {

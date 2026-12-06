@@ -507,7 +507,7 @@ export default function QAWorkflow(props) {
         </div>
       </Card>}
       {executionWorkspace && <section className="border-y border-violet-200/80 py-3 dark:border-violet-900"><div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between"><div><p className="text-xs font-bold uppercase tracking-wide text-violet-700 dark:text-violet-300">Khu vực thực thi</p><p className="mt-1 text-sm font-semibold text-slate-700 dark:text-slate-200">{executionWorkspaceLabels[activeStep]} · Project {projects.data?.find((item) => String(item._id) === String(activeProject))?.name || "đang chọn"}</p></div><nav aria-label="Các bước thực thi" className="flex flex-wrap gap-5">{[["runtime", "Môi trường"], ["automation", "Tự động hóa"], ["execution", "Kế hoạch & Đợt chạy"], ["result", "Báo cáo"]].map(([id, label]) => <button key={id} type="button" aria-current={activeStep === id ? "page" : undefined} onClick={() => setActiveStep(id)} className={`border-b-2 px-1 pb-2 text-sm font-semibold transition ${activeStep === id ? "border-violet-600 text-violet-700 dark:border-violet-400 dark:text-violet-300" : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100"}`}>{label}</button>)}</nav></div></section>}
-      {activeStep === "documents" || currentProfile || activeStep === "requirement" ? (
+      {activeStep === "documents" || currentProfile || activeStep === "requirement" || (activeStep === "execution" && props.requestedRun) ? (
         activeStep === "requirement" ? requirementContent : content[activeStep === "review" ? "suite" : activeStep]
       ) : (
         <Blocked
@@ -3348,8 +3348,8 @@ function ExecutionStep({ project, profile, cases, plans, setActiveStep, requeste
           <p className="mt-2 text-xs text-slate-500">Run đã tồn tại; chọn Test Case bên dưới để thực thi.</p>
         </section>
       )}
-      {openedRun && <TestRunExecutionPanel key={openedRun._id} runId={openedRun._id} project={project} profile={profile?._id} onBindEnvironment={() => setActiveStep("runtime")} />}
-      {!runtimeUrl && !openedRun && (
+      {requestedRun && <TestRunExecutionPanel key={requestedRun} runId={requestedRun} project={project} profile={profile?._id} onBindEnvironment={() => setActiveStep("runtime")} />}
+      {!runtimeUrl && !requestedRun && (
         <p className="mt-4 rounded-lg bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
           Chọn môi trường Ready khi cần tạo Automation Run. Bạn có thể tạo Manual Run từ Test Board.
         </p>

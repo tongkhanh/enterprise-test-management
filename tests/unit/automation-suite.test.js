@@ -101,7 +101,7 @@ test('Board creates Manual and Automation Test Runs directly with approved plan 
   context.mock.method(models.TestPlan, 'create', async ([data]) => { createdPlans.push(data); return [{ _id: 'plan', ...data }]; });
   context.mock.method(models.TestRun, 'create', async ([data]) => [{ _id: 'run', ...data }]);
   context.mock.method(models.TestExecution, 'insertMany', async (rows) => executions.push(...rows));
-  context.mock.method(models.BoardItem, 'updateMany', async () => {});
+  context.mock.method(models.BoardItem, 'updateMany', async () => ({ matchedCount: 1 }));
   for (const executionMode of ['Manual', 'Automation']) {
     const req = { user: { _id: 'tester' }, body: { project: 'project', boardItemIds: ['item'], runName: 'Named test run', executionMode, ...(executionMode === 'Automation' && { testEnvironment }) } };
     const res = { status(code) { this.code = code; return this; }, json(body) { this.body = body; } };

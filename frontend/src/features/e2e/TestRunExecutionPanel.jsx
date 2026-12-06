@@ -53,7 +53,8 @@ function ExecutionCase({ execution, scripts, jobs, project, profile, run, refres
   const selectedScript = eligibleScripts.find((item) => item._id === script)?._id || eligibleScripts.find((item) => item.engine === boundEngine)?._id || eligibleScripts[0]?._id || "";
   const planReady = run.testPlan.kind !== "ExecutionPlan" || run.testPlan.approvalStatus === "Approved";
   const params = new URLSearchParams({ project, run: run._id, testCase: testCase?._id || "" });
-  if (profile) params.set("profile", profile);
+  if (profile) params.set("returnProfile", profile);
+  if (execution.environmentId) params.set("environment", execution.environmentId);
   const preflight = useQuery({ queryKey: ['automation-preflight', execution._id, selectedScript, runner?.status, runner?.attempt], queryFn: () => executionApi.automationPreflight(execution._id, { scriptId: selectedScript || undefined }), enabled: mode === 'Automation', refetchOnWindowFocus: true });
 
   const save = useMutation({
