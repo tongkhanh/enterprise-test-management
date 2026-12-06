@@ -1,11 +1,20 @@
 const router = require('express').Router();
 const c = require('../controllers/automationLabController');
 const ops = require('../controllers/automationOpsController');
+const recording = require('../controllers/automationRecordingController');
 const { protect } = require('../middleware/auth');
 const { authorize } = require('../middleware/rbac');
 const { asyncHandler, auditLog } = require('../middleware/error');
 
 router.use(protect);
+const recordingPath = '/automation-recordings/:caseId/:environmentId/:sessionId';
+const recordingAccess = authorize('execution:execute', 'execution:manage');
+router.post(recordingPath, recordingAccess, asyncHandler(recording.start));
+router.post(recordingPath + '/input', recordingAccess, asyncHandler(recording.input));
+router.get(recordingPath + '/stream', recordingAccess, asyncHandler(recording.stream));
+router.delete(recordingPath, recordingAccess, asyncHandler(recording.cancel));
+router.post(recordingPath + '/finish', recordingAccess, asyncHandler(recording.finish));
+router.post('/automation-scripts/:id/review-coverage', recordingAccess, asyncHandler(recording.reviewCoverage));
 router.get('/automation-lab/docker-status', authorize('execution:execute', 'execution:manage'), asyncHandler(c.status));
 router.get('/automation-scripts', authorize('execution:execute', 'execution:manage'), asyncHandler(c.listScripts));
 router.post('/automation-scripts', authorize('execution:execute', 'execution:manage'), auditLog('CREATE', 'AutomationScript'), asyncHandler(c.createScript));
