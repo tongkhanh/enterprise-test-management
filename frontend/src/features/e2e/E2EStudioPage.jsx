@@ -1,3 +1,5 @@
+import { ApprovalInboxLink, isApprovalPending } from '@/features/approvals/ApprovalInboxLink'
+import { approvalInboxApi } from '@/api/client'
 import { flattenSuites, SavedCaseList } from "./TestSuiteWorkspace";
 import { CaseGenerationEvidence } from "./TestCaseGenerationEvidence";
 import { TestCaseWorkbookView, useTestCaseWorkbook } from "./TestCaseWorkbookView";
@@ -497,22 +499,18 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
     onError: (error) => toast.error(error.message),
   });
   const approveUseCase = useMutation({
-    mutationFn: ({ id, reviewNote }) =>
-      e2eApi.decideUseCase(id, {
-        decision: "Approved",
-        reviewNote,
-      }),
+    mutationFn: ({ id }) => approvalInboxApi.submitOne('useCase', id),
     onSuccess: () => {
-      toast.success("Đã duyệt Use Case");
+      toast.success("Đã gửi duyệt Use Case");
       qc.invalidateQueries({ queryKey: ["use-cases"] });
     },
     onError: (error) => toast.error(error.message),
   });
   const approveUseCases = useMutation({
-    mutationFn: ({ ids, reviewNote }) => e2eApi.decideUseCasesBulk({ ids, decision: "Approved", reviewNote }),
+    mutationFn: ({ ids }) => approvalInboxApi.submit("useCase", ids),
     onSuccess: (result) => {
       const summary = result.summary || {};
-      toast.success(`Đã duyệt ${summary.succeeded || 0}/${summary.requested || 0} Use Case.`);
+      toast.success(`Đã gửi duyệt ${summary.succeeded || 0}/${summary.requested || 0} Use Case.`);
       qc.invalidateQueries({ queryKey: ["use-cases"] });
     },
     onError: (error) => toast.error(error.message),
@@ -544,14 +542,6 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
     },
     onSuccess: () => {
       toast.success("Đã gửi User Story để Business Owner xác nhận nghiệp vụ");
-      qc.invalidateQueries({ queryKey: ["e2e-stories"] });
-    },
-    onError: (error) => toast.error(error.message),
-  });
-  const qaReviewStory = useMutation({
-    mutationFn: ({ id, decision, reviewNote }) => requirementApi.decideQaTestability(id, { decision, reviewNote }),
-    onSuccess: (_, variables) => {
-      toast.success(variables.decision === "Testable" ? "QA đã xác nhận User Story có thể thiết kế kiểm thử" : "QA đã yêu cầu làm rõ User Story");
       qc.invalidateQueries({ queryKey: ["e2e-stories"] });
     },
     onError: (error) => toast.error(error.message),
@@ -756,7 +746,6 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
         user,
         updateStory,
         submitStory,
-        qaReviewStory,
         suites: scopedSuites,
         projectSuites: suites,
         caseTarget,
@@ -966,7 +955,7 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
       )}
       {activeStep === "plan" && (
         <PlanStep
-          {...{ currentCases, plans, suggestPlan, approvePlan, download }}
+          {...{ currentCases, plans, suggestPlan, download }}
         />
       )}
       {activeStep === "run" && (
@@ -1395,13 +1384,13 @@ function JourneyStep({
                 </div>
                 <div className="flex shrink-0 flex-wrap gap-2">
                   {item.status !== "Approved" ? (
-                    <Button
+                    isApprovalPending(item) ? <ApprovalInboxLink /> : <Button
                       size="sm"
-                      onClick={() => { const reviewNote = window.prompt("Ghi chú duyệt; nếu tự duyệt hãy nêu lý do Project không có Business Owner khác (tối thiểu 10 ký tự):"); if (reviewNote?.trim()) approveUseCase.mutate({ id: item._id, reviewNote: reviewNote.trim() }); }}
+                      onClick={() => approveUseCase.mutate({ id: item._id })}
                       disabled={approveUseCase.isPending}
                     >
                       <Check className="h-3.5 w-3.5" />
-                      Duyệt
+                      Gửi duyệt
                     </Button>
                   ) : (
                     <Button
@@ -1528,9 +1517,8 @@ function AcademicJourneyWorkspace({
   const toggleAllUseCases = () => setSelectedUseCaseIds((current) => allUseCasesSelected ? current.filter((id) => !selectableUseCases.some((item) => item._id === id)) : [...new Set([...current, ...selectableUseCases.map((item) => item._id)])]);
   const approveSelectedUseCases = () => {
     if (!selectedUseCaseIds.length) return;
-    if (!window.confirm(`Duyệt ${selectedUseCaseIds.length} Use Case đã chọn? Các mục không đạt Quality Gate sẽ được báo lỗi riêng.`)) return;
-    const reviewNote = window.prompt("Ghi chú duyệt hàng loạt; nếu có mục tự duyệt hãy nêu lý do Project không có Business Owner khác (tối thiểu 10 ký tự):");
-    if (reviewNote?.trim()) approveUseCases?.mutate({ ids: selectedUseCaseIds, reviewNote: reviewNote.trim() }, { onSuccess: () => setSelectedUseCaseIds([]) });
+    if (!window.confirm(`Gửi duyệt ${selectedUseCaseIds.length} Use Case đã chọn?`)) return;
+    approveUseCases?.mutate({ ids: selectedUseCaseIds }, { onSuccess: () => setSelectedUseCaseIds([]) });
   };
   const textFields = [
     [
@@ -1716,13 +1704,13 @@ function AcademicJourneyWorkspace({
                 </div>
                 <div className="flex shrink-0 gap-2">
                   {item.status !== "Approved" ? (
-                    <Button
+                    isApprovalPending(item) ? <ApprovalInboxLink /> : <Button
                       size="sm"
-                      onClick={() => { const reviewNote = window.prompt("Ghi chú duyệt; nếu tự duyệt hãy nêu lý do Project không có Business Owner khác (tối thiểu 10 ký tự):"); if (reviewNote?.trim()) approveUseCase.mutate({ id: item._id, reviewNote: reviewNote.trim() }); }}
+                      onClick={() => approveUseCase.mutate({ id: item._id })}
                       disabled={approveUseCase.isPending}
                     >
                       <Check className="h-3.5 w-3.5" />
-                      Duyệt
+                      Gửi duyệt
                     </Button>
                   ) : (
                     <Button
@@ -1881,7 +1869,6 @@ function StoryDraftCard({
   item,
   updateStory,
   submitStory,
-  qaReviewStory,
   download,
 }) {
   const [open, setOpen] = useState(false);
@@ -2038,7 +2025,7 @@ function StoryDraftCard({
                 >
                   Lưu nháp
                 </Button>
-                {item.businessApprovalStatus === "BusinessConfirmed" ? <><Button variant="outline" disabled={invalid || qaReviewStory?.isPending} onClick={() => { const reviewNote = window.prompt("Nội dung QA cần Business Owner làm rõ:"); if (reviewNote?.trim()) qaReviewStory?.mutate({ id: item._id, decision: "NeedsClarification", reviewNote }) }}>QA yêu cầu làm rõ</Button><Button disabled={invalid || qaReviewStory?.isPending} onClick={() => { const reviewNote = window.prompt("Ghi chú xác nhận; nếu tự duyệt hãy nêu lý do Project không có QA khác (tối thiểu 10 ký tự):"); if (reviewNote?.trim()) qaReviewStory?.mutate({ id: item._id, decision: "Testable", reviewNote: reviewNote.trim() }); }}><Check className="h-4 w-4" />QA xác nhận có thể test</Button></> : <Button disabled={invalid || updateStory.isPending || submitStory.isPending || item.businessApprovalStatus === "PendingBusinessConfirmation"} onClick={() => submitStory.mutate({ id: item._id, body: body() })}><Check className="h-4 w-4" />{item.businessApprovalStatus === "PendingBusinessConfirmation" ? "Đang chờ Business Owner" : "Gửi Business Owner xác nhận"}</Button>}
+                {item.businessApprovalStatus === "BusinessConfirmed" ? <ApprovalInboxLink /> : <Button disabled={invalid || updateStory.isPending || submitStory.isPending || item.businessApprovalStatus === "PendingBusinessConfirmation"} onClick={() => submitStory.mutate({ id: item._id, body: body() })}><Check className="h-4 w-4" />{item.businessApprovalStatus === "PendingBusinessConfirmation" ? "Đang chờ Business Owner" : "Gửi Business Owner xác nhận"}</Button>}
               </div>
             </div>
           </div>
@@ -2734,7 +2721,7 @@ function TestCaseStep({
     </Card>
   );
 }
-function PlanStep({ currentCases, plans, suggestPlan, approvePlan, download }) {
+function PlanStep({ currentCases, plans, suggestPlan, download }) {
   const items = plans.data || [];
   return (
     <Card className="p-5">
@@ -2772,16 +2759,7 @@ function PlanStep({ currentCases, plans, suggestPlan, approvePlan, download }) {
               <p className="mt-1 text-xs text-slate-500">{item.scope}</p>
             </div>
             <div className="flex gap-2">
-              {item.approvalStatus !== "Approved" && (
-                <Button
-                  size="sm"
-                  onClick={() => { const reviewNote = window.prompt("Ghi chú duyệt; nếu tự duyệt hãy nêu lý do Project không có QA khác (tối thiểu 10 ký tự):"); if (reviewNote?.trim()) approvePlan.mutate({ id: item._id, reviewNote: reviewNote.trim() }); }}
-                  disabled={approvePlan.isPending}
-                >
-                  <Check className="h-3.5 w-3.5" />
-                  Duyệt
-                </Button>
-              )}
+              {item.approvalStatus === "PendingApproval" && <ApprovalInboxLink />}
               <Button
                 size="sm"
                 variant="ghost"

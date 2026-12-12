@@ -691,3 +691,13 @@ export const executionApi = {
       responseType: "blob",
     }),
 };
+
+
+export const approvalInboxApi = {
+  list: () => api.get('/approval-inbox/items').then(data),
+  submit: (type, ids) => api.post(`/approval-inbox/${type}/submit`, { ids }).then(data),
+  submitOne: async (type, id) => {
+    const { results } = await approvalInboxApi.submit(type, [id])
+    if (!results[0]?.success) throw new Error(results[0]?.reason || 'Không thể gửi duyệt.')
+  },
+}

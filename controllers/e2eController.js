@@ -863,6 +863,7 @@ const updateUseCase = async (req, res) => {
 };
 const decideUseCase = async (req, res) => {
   const item = await UseCase.findById(req.params.id); if (!item) throw new AppError('Use Case không tồn tại.', 404); await assertProjectAccess(req.user, item.project, { manage: true });
+  require('../services/approvalRequestService').assertApprovalVersion(req.body, item);
   const decision = req.body.decision; if (!['Approved', 'Rejected'].includes(decision)) throw new AppError('decision phải là Approved hoặc Rejected.', 400);
   if (decision === 'Approved') {
     if (!item.requirements?.length) item.requirements = await Requirement.find({ project: item.project, systemProfile: item.systemProfile, status: 'Baselined' }).distinct('_id');

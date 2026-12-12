@@ -1,3 +1,4 @@
+import AdditionalApprovals, { useAdditionalApprovals } from './AdditionalApprovals'
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -250,7 +251,7 @@ function PlanApprovalCard({ plan, onDecision, pending }) {
   return <Card className="border-violet-200 p-5 shadow-sm">
     <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
       <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2"><Badge tone="violet">Test Plan</Badge><Badge tone={status.tone}><StatusIcon size={13} />{status.label}</Badge>{plan.viewerPermissions?.approvalMode === 'RoleFallback' && <Badge tone="blue">Business Owner duyệt thay · Project nhỏ</Badge>}{plan.approvalException?.mode === 'SelfApproval' && <Badge tone="amber">Tự duyệt có lý do</Badge>}</div>
+        <div className="flex flex-wrap items-center gap-2"><Badge tone="violet">{plan.kind === 'ExecutionPlan' ? 'Execution Plan' : 'Test Plan'}</Badge><Badge tone={status.tone}><StatusIcon size={13} />{status.label}</Badge>{plan.viewerPermissions?.approvalMode === 'RoleFallback' && <Badge tone="blue">Business Owner duyệt thay · Project nhỏ</Badge>}{plan.approvalException?.mode === 'SelfApproval' && <Badge tone="amber">Tự duyệt có lý do</Badge>}</div>
         <h3 className="mt-3 text-lg font-bold text-slate-950">{plan.name}</h3>
         <p className="mt-1 text-sm leading-6 text-slate-600">{plan.description || plan.scope || 'Chưa có mô tả.'}</p>
         <p className="mt-2 text-xs text-slate-500">Người gửi: <b>{personName(plan.createdBy)}</b> · Môi trường: <b>{plan.environment || 'Chưa khai báo'}</b></p>
@@ -285,6 +286,8 @@ export default function ApprovalInboxPage() {
     queryFn: () => testCaseApi.reviewsAll(idOf(user)),
     enabled: Boolean(user),
   })
+  const additionalQuery = useAdditionalApprovals(idOf(user))
+  const additional = additionalQuery.data || []
   const plansQuery = useQuery({ queryKey: ['test-plan-approval-inbox', idOf(user)], queryFn: executionApi.planApprovals, enabled: Boolean(user) })
   const storiesQuery = useQuery({ queryKey: ['approval-user-stories', idOf(user)], queryFn: requirementApi.reviewStories, enabled: Boolean(user) })
   const storyDecisionMutation = useMutation({
@@ -529,11 +532,11 @@ export default function ApprovalInboxPage() {
       <div className="grid gap-4 sm:grid-cols-3">
         <Card className="border-amber-200 bg-gradient-to-br from-amber-50 to-white p-5">
           <p className="text-sm font-semibold text-amber-700">Cần bạn quyết định</p>
-          <p className="mt-2 text-3xl font-extrabold text-slate-950">{actionableReviews.length + actionablePlans.length + actionableBusinessStories.length + actionableQaStories.length}</p>
+          <p className="mt-2 text-3xl font-extrabold text-slate-950">{actionableReviews.length + actionablePlans.length + additional.filter(item => item.canDecide).length + actionableBusinessStories.length + actionableQaStories.length}</p>
         </Card>
         <Card className="border-emerald-200 bg-gradient-to-br from-emerald-50 to-white p-5">
           <p className="text-sm font-semibold text-emerald-700">Bạn đã gửi</p>
-          <p className="mt-2 text-3xl font-extrabold text-slate-950">{submittedReviews.length + submittedPlans.length}</p>
+          <p className="mt-2 text-3xl font-extrabold text-slate-950">{submittedReviews.length + submittedPlans.length + additional.filter(item => item.submitted).length}</p>
         </Card>
         <Card className="border-rose-200 bg-gradient-to-br from-rose-50 to-white p-5">
           <p className="text-sm font-semibold text-rose-700">Đã hoàn tất</p>
@@ -580,12 +583,12 @@ export default function ApprovalInboxPage() {
       {visiblePlans.length > 0 && <section className="space-y-3"><div><p className="text-xs font-bold uppercase tracking-wide text-violet-700">Test Plan chờ phê duyệt</p><p className="mt-1 text-sm text-slate-600">QA duyệt theo luồng chuẩn; nếu Project không có QA, Business Owner được giao duyệt thay theo ngoại lệ Project nhỏ.</p></div>{visiblePlans.map((plan) => <PlanApprovalCard key={plan._id} plan={plan} pending={planDecisionMutation.isPending} onDecision={openPlanDecision} />)}</section>}
 
       <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white/70 p-2">
-        {[['Action', 'Cần tôi xử lý', actionableReviews.length + actionablePlans.length], ['Submitted', 'Tôi đã gửi', submittedReviews.length + submittedPlans.length], ['Related', 'Tất cả liên quan', reviews.length + approvalPlans.length]].map(([value, label, count]) => <Button key={value} size="sm" variant={activeScope === value ? 'default' : 'ghost'} onClick={() => setActiveScope(value)}>{label} <span className="ml-1 opacity-70">{count}</span></Button>)}
+        {[['Action', 'Cần tôi xử lý', actionableReviews.length + actionablePlans.length + additional.filter(item => item.canDecide).length], ['Submitted', 'Tôi đã gửi', submittedReviews.length + submittedPlans.length + additional.filter(item => item.submitted).length], ['Related', 'Tất cả liên quan', reviews.length + approvalPlans.length + additional.length]].map(([value, label, count]) => <Button key={value} size="sm" variant={activeScope === value ? 'default' : 'ghost'} onClick={() => setActiveScope(value)}>{label} <span className="ml-1 opacity-70">{count}</span></Button>)}
       </div>
 
       <div className="flex gap-2 overflow-x-auto border-b border-slate-200 pb-px">
         {statusTabs.map((tab) => {
-          const count = tab.value === 'All' ? reviews.length + approvalPlans.length : (counts[tab.value] || 0) + (planCounts[tab.value] || 0)
+          const count = tab.value === 'All' ? reviews.length + approvalPlans.length + additional.length : (counts[tab.value] || 0) + (planCounts[tab.value] || 0) + additional.filter(item => item.status === tab.value).length
           return (
             <button
               key={tab.value}
@@ -610,6 +613,8 @@ export default function ApprovalInboxPage() {
         })}
       </div>
 
+      <AdditionalApprovals query={additionalQuery} scope={activeScope} status={activeStatus} search={search} />
+
       {(reviewsQuery.isLoading || plansQuery.isLoading) && (
         <div className="space-y-4">
           {[1, 2, 3].map((item) => <Skeleton key={item} className="h-64 rounded-2xl" />)}
@@ -628,7 +633,7 @@ export default function ApprovalInboxPage() {
         </Card>
       )}
 
-      {!reviewsQuery.isLoading && !plansQuery.isLoading && !reviewsQuery.isError && !plansQuery.isError && visibleReviews.length === 0 && visiblePlans.length === 0 && (
+      {!reviewsQuery.isLoading && !plansQuery.isLoading && !reviewsQuery.isError && !plansQuery.isError && visibleReviews.length === 0 && visiblePlans.length === 0 && !additionalQuery.isLoading && !additional.some(item => (activeStatus === 'All' || item.status === activeStatus) && (activeScope === 'Related' || (activeScope === 'Action' ? item.canDecide : item.submitted))) && (
         <Card className="border-dashed p-10 text-center">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-100 text-violet-600">
             <Inbox size={28} />

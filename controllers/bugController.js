@@ -1,3 +1,4 @@
+const { assertApprovalVersion, assertInboxManager } = require('../services/approvalRequestService');
 const { Bug, BugHistory, BugRetest, Notification, Project, TestExecution } = require('../models');
 const { AppError, list, getById, send } = require('../utils/http');
 const { addKpiPoints } = require('../services/kpiService');
@@ -141,7 +142,7 @@ const createRetest = async (req, res) => {
 const decideBug = async (req, res) => {
   const bug = await Bug.findById(req.params.id);
   if (!bug) throw new AppError('Bug không tồn tại.', 404);
-  await assertProjectAccess(req.user, bug.project, { manage: true });
+  const { workspaceRole } = await assertProjectAccess(req.user, bug.project, { manage: true }); assertInboxManager(req.body, workspaceRole); assertApprovalVersion(req.body, bug);
   if (!['Approved', 'Rejected'].includes(req.body.decision)) throw new AppError('decision không hợp lệ.', 400);
   if (bug.approvalStatus !== 'PendingApproval') throw new AppError('Bug không ở trạng thái chờ duyệt.', 409);
   if (req.body.decision === 'Rejected' && !String(req.body.reviewNote || '').trim()) throw new AppError('Cần nhập lý do từ chối.', 400);

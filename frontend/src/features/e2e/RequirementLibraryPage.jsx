@@ -1,3 +1,4 @@
+import { approvalInboxApi } from '@/api/client'
 import { useState } from "react";
 import { FunctionalGroupFilter, FunctionalGroupReview, matchesFunctionalGroup, useFunctionalGroups } from "./FunctionalGroups";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -31,16 +32,16 @@ export default function RequirementLibraryPage({ embedded = false, documentType 
     enabled: Boolean(activeProject && activeProfile?._id),
   });
   const decide = useMutation({
-    mutationFn: ({ id, decision }) => e2eApi.decideRequirement(id, { decision, reviewNote: decision === "Baselined" ? (window.prompt("Ghi chú duyệt; nếu tự duyệt hãy nêu rõ lý do:") || "") : "" }),
+    mutationFn: ({ id }) => approvalInboxApi.submitOne("requirement", id),
     onSuccess: (_, variables) => {
-      toast.success(variables.decision === "Baselined" ? "Đã Baseline Requirement." : "Đã từ chối Requirement.");
+      toast.success("Đã gửi Requirement vào Approval Inbox.");
       requirements.refetch();
       profiles.refetch();
     },
     onError: (error) => toast.error(error.message),
   });
   const bulkDecide = useMutation({
-    mutationFn: ({ ids, decision, reviewNote }) => runApprovalBatches(ids, (batch) => e2eApi.decideRequirementsBulk({ ids: batch, decision, reviewNote })),
+    mutationFn: ({ ids, decision, reviewNote }) => runApprovalBatches(ids, (batch) => approvalInboxApi.submit("requirement", batch)),
     onSuccess: async (result) => {
       await Promise.all([requirements.refetch(), profiles.refetch()]);
       showRequirementBaselineResult(result);

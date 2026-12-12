@@ -1,11 +1,12 @@
+import { isApprovalPending } from "@/features/approvals/ApprovalInboxLink";
 import { toast } from "sonner";
 
 export function isReadyForBaseline(item) {
-  return item.status !== "Baselined" && item.status !== "Retired" && item.quality?.canApprove === true;
+  return !isApprovalPending(item) && item.status !== "Baselined" && item.status !== "Retired" && item.quality?.canApprove === true;
 }
 
 export function showRequirementBaselineResult({ results, summary }) {
-  const title = `Đã Baseline ${summary.succeeded}/${summary.requested} yêu cầu.`;
+  const title = `Đã gửi duyệt ${summary.succeeded}/${summary.requested} yêu cầu.`;
   if (!summary.failed) {
     toast.success(title);
     return;

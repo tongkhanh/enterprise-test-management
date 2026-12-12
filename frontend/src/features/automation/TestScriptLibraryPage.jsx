@@ -1,3 +1,5 @@
+import { ApprovalInboxLink, isApprovalPending } from '@/features/approvals/ApprovalInboxLink'
+import { approvalInboxApi } from '@/api/client'
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, CheckCircle2, ChevronLeft, ChevronRight, Code2, Copy, Download, ExternalLink, FileClock, Library, RefreshCcw, RotateCcw, Search, ShieldCheck, X, XCircle } from "lucide-react";
@@ -91,10 +93,10 @@ export default function TestScriptLibraryPage() {
     onSuccess: async (value) => { toast.success(value.status === "Validated" ? "Script đã Validate thành công." : "Script còn lỗi cần hoàn thiện."); setSelectedRevision(idOf(value)); await refresh(); },
     onError: (error) => toast.error(error.message || "Không thể Validate script."),
   });
-  const review = useMutation({
-    mutationFn: ({ nextStatus, reviewNote = "" }) => automationLabApi.reviewScript(selected._id, { status: nextStatus, reviewNote }),
-    onSuccess: async (value) => { toast.success(value.status === "Approved" ? "Script đã được duyệt." : "Script đã bị từ chối."); await refresh(); },
-    onError: (error) => toast.error(error.message || "Không thể cập nhật phê duyệt."),
+  const submit = useMutation({
+    mutationFn: () => approvalInboxApi.submitOne('script', selected._id),
+    onSuccess: async () => { toast.success('Đã gửi script vào Approval Inbox'); queryClient.invalidateQueries({ queryKey: ['additional-approvals'] }); await refresh(); },
+    onError: (error) => toast.error(error.message),
   });
   const archive = useMutation({
     mutationFn: (restore) => restore ? automationLabApi.restoreScript(selected._id) : automationLabApi.archiveScript(selected._id),
@@ -104,11 +106,6 @@ export default function TestScriptLibraryPage() {
 
   const setProject = (value) => { const next = new URLSearchParams(params); value ? next.set("project", value) : next.delete("project"); setParams(next); setPage(1); setSelectedFamily(""); };
   const clearFilters = () => { setQuery(""); setStatus("All"); setEngine("All"); setVisibility("Active"); setPage(1); };
-  const rejectSelected = () => {
-    const note = window.prompt("Nhập lý do từ chối script:", selected?.reviewNote || "");
-    if (note?.trim()) review.mutate({ nextStatus: "Rejected", reviewNote: note.trim() });
-  };
-
   return <div className="space-y-5 pb-8">
     <Card className="border-violet-200 bg-violet-50 p-4 text-sm text-violet-900">“Phê duyệt” ghi nhận quyết định của QA. “Điều kiện chạy” cho biết revision hiện có thể chạy hay không. Nếu “Chưa đủ”, mở “Vì sao? Cần làm gì?” rồi bấm “Quản lý” để sửa script hoặc mở Automation Lab để sinh lại.</Card>
     <PageHeader eyebrow="Automation governance" title="Thư viện Test Script" description="Tra cứu, kiểm tra, phê duyệt và quản lý lịch sử các script đã sinh theo từng Test Case." actions={<Button asChild><Link to={`/automation?project=${projectId}`}><ExternalLink className="h-4 w-4" />Mở Automation Lab</Link></Button>} />
@@ -130,6 +127,6 @@ export default function TestScriptLibraryPage() {
       <main className="min-h-0 overflow-y-auto p-5"><div className="grid gap-3 sm:grid-cols-3"><div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-900"><p className="text-[11px] font-bold uppercase text-slate-400">Environment sinh script</p><p className="mt-1 text-sm font-semibold">{selected.generationEnvironment?.name || "Không ghi nhận"}</p><p className="mt-1 truncate text-[11px] text-slate-500">{selected.runtimeUrl || selected.generationEnvironment?.targetUrl || "—"}</p></div><div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-900"><p className="text-[11px] font-bold uppercase text-slate-400">Phê duyệt</p><p className="mt-1 text-sm font-semibold">{selected.approvedBy?.fullName || "Chưa duyệt"}</p><p className="mt-1 text-[11px] text-slate-500">{formatDate(selected.approvedAt)}</p></div><div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-900"><p className="text-[11px] font-bold uppercase text-slate-400">Kết quả Validate</p><p className="mt-1 text-sm font-semibold">{selected.validation?.length ? `${selected.validation.length} vấn đề` : selected.status === "Validated" || selected.status === "Approved" ? "Không có lỗi" : "Chưa Validate"}</p><p className="mt-1 text-[11px] text-slate-500">{selected.reviewNote || "Không có ghi chú"}</p></div></div>
       {selected.validation?.length > 0 && <div className="mt-4 space-y-2">{selected.validation.map((issue, index) => <div key={`${issue.code}-${index}`} className={`rounded-lg border px-3 py-2 text-xs ${issue.level === "error" ? "border-red-200 bg-red-50 text-red-700" : "border-amber-200 bg-amber-50 text-amber-700"}`}><strong>{issue.code || issue.level}</strong>{issue.stepNumber ? ` · Bước ${issue.stepNumber}` : ""}: {issue.message}</div>)}</div>}
       <div className="mt-4 overflow-hidden rounded-xl border border-slate-700 bg-[#111827]"><div className="flex items-center justify-between border-b border-slate-700 px-4 py-2 text-xs text-slate-300"><span>{selected.filename} · {selected.language}</span><span>Có thể chỉnh sửa rồi Validate để lưu</span></div><textarea value={code} onChange={(event) => setCode(event.target.value)} spellCheck="false" disabled={Boolean(selected.archivedAt)} className="min-h-[420px] w-full resize-y bg-[#111827] p-4 font-mono text-xs leading-6 text-slate-100 outline-none disabled:opacity-70" /></div>
-      {!selected.archivedAt && <div className="sticky bottom-0 mt-4 flex flex-wrap justify-end gap-2 border-t border-slate-200 bg-white/95 pt-4 backdrop-blur dark:border-slate-800 dark:bg-slate-950/95"><Button variant="outline" disabled={validate.isPending} onClick={() => validate.mutate()}><RefreshCcw className="h-4 w-4" />{validate.isPending ? "Đang Validate…" : "Lưu & Validate"}</Button><Button variant="outline" disabled={review.isPending} onClick={rejectSelected}><XCircle className="h-4 w-4" />Từ chối</Button><Button disabled={selected.status !== "Validated" || review.isPending} onClick={() => review.mutate({ nextStatus: "Approved" })}><CheckCircle2 className="h-4 w-4" />Duyệt script</Button></div>}</main></div></div></div>}
+      {!selected.archivedAt && <div className="sticky bottom-0 mt-4 flex flex-wrap justify-end gap-2 border-t border-slate-200 bg-white/95 pt-4 backdrop-blur dark:border-slate-800 dark:bg-slate-950/95"><Button variant="outline" disabled={validate.isPending} onClick={() => validate.mutate()}><RefreshCcw className="h-4 w-4" />{validate.isPending ? "Đang Validate…" : "Lưu & Validate"}</Button>{isApprovalPending(selected) ? <ApprovalInboxLink /> : <Button disabled={selected.status !== "Validated" || code !== selected.code || submit.isPending} onClick={() => submit.mutate()}>Gửi duyệt</Button>}</div>}</main></div></div></div>}
   </div>;
 }

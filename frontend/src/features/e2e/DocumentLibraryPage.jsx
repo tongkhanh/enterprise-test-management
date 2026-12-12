@@ -1,3 +1,4 @@
+import { approvalInboxApi } from '@/api/client'
 import { testCaseOrigin } from "./testCaseOrigin";
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -246,10 +247,9 @@ export default function DocumentLibraryPage() {
   });
   const bulkApprove = useMutation({
     mutationFn: ({ documentType, ids, reviewNote }) => {
-      if (["Requirement", "Change Request"].includes(documentType)) return runApprovalBatches(ids, (batch) => e2eApi.decideRequirementsBulk({ ids: batch, decision: "Baselined", reviewNote }));
+      if (["Requirement", "Change Request"].includes(documentType)) return runApprovalBatches(ids, (batch) => approvalInboxApi.submit("requirement", batch));
       if (documentType === "User Story") return runApprovalBatches(ids, (batch) => requirementApi.submitApprovalsBulk({ ids: batch }));
-      if (documentType === "Test Plan") return runApprovalItems(ids, (id) => executionApi.decidePlan(id, { decision: "Approved", reviewNote }));
-      return runApprovalBatches(ids, (batch) => e2eApi.decideUseCasesBulk({ ids: batch, decision: "Approved", reviewNote }));
+      return runApprovalBatches(ids, (batch) => approvalInboxApi.submit("useCase", batch));
     },
     onSuccess: (result, { documentType }) => {
       if (["Requirement", "Change Request"].includes(documentType)) {
@@ -263,7 +263,7 @@ export default function DocumentLibraryPage() {
       const failed = summary.failed || 0;
       const firstFailure = result.results.find((entry) => !entry.success);
       if (failed) toast.warning(`Đã xử lý ${succeeded}/${summary.requested} mục. ${failed} mục lỗi.`, { description: firstFailure?.reason || firstFailure?.error });
-      else toast.success(documentType === "User Story" ? `Đã gửi duyệt ${succeeded} User Story.` : `Đã duyệt ${succeeded} ${documentType}.`);
+      else toast.success(documentType === "User Story" ? `Đã gửi duyệt ${succeeded} User Story.` : `Đã gửi duyệt ${succeeded} ${documentType}.`);
       useCases.refetch(); stories.refetch(); plans.refetch();
       setSelectedIds(result.results.filter((entry) => !entry.success).map((entry) => entry.id));
     },
@@ -338,9 +338,9 @@ export default function DocumentLibraryPage() {
   const currentPage = Math.min(page, totalPages);
   const visible = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const setContext = (changes) => { const next = new URLSearchParams(params); Object.entries(changes).forEach(([key, value]) => value && value !== "All" ? next.set(key, value) : next.delete(key)); setParams(next); setPage(1); setSelected(null); setSelectedIds([]); setTestCaseReviewer(""); setTestCaseReviewNote(""); };
-  const bulkType = ["Requirement", "Change Request", "Use Case", "User Story", "Test Plan", "Test Case"].includes(type) ? type : "";
+  const bulkType = ["Requirement", "Change Request", "Use Case", "User Story", "Test Case"].includes(type) ? type : "";
   const isBaselineType = ["Requirement", "Change Request"].includes(bulkType);
-  const actionLabel = isBaselineType ? "Baseline" : ["User Story", "Test Case"].includes(bulkType) ? "Gửi duyệt" : "Duyệt";
+  const actionLabel = "Gửi duyệt";
   const isSelectable = (record) => record.type === bulkType && (
     isBaselineType ? isReadyForBaseline(record.item)
       : record.item.quality?.canApprove !== false && (
@@ -365,9 +365,7 @@ export default function DocumentLibraryPage() {
       return;
     }
     if (!window.confirm(`${actionLabel} ${ids.length} ${bulkType} trong kết quả lọc của đợt hiện tại?`)) return;
-    const reviewNote = bulkType === "User Story" ? "" : window.prompt("Ghi chú duyệt. Nếu dùng ngoại lệ tự duyệt, nêu lý do tối thiểu 10 ký tự.", "");
-    if (reviewNote === null) return;
-    bulkApprove.mutate({ documentType: bulkType, ids, reviewNote: reviewNote.trim() });
+    bulkApprove.mutate({ documentType: bulkType, ids });
   };
   const workflowUrl = selected ? `/ai-generator?${new URLSearchParams({ project: projectId, profile: profileId, step: stepByType[selected.type] }).toString()}` : "";
   const exportSelected = async (requestedFormat = "docx") => {

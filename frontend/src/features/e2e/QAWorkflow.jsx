@@ -1,3 +1,5 @@
+import { ApprovalInboxLink, isApprovalPending } from '@/features/approvals/ApprovalInboxLink'
+import { approvalInboxApi } from '@/api/client'
 import "./documentWorkflow.css";
 import { testCaseOrigin } from "./testCaseOrigin";
 import { getTestCaseSource } from "./testCaseSource";
@@ -276,7 +278,6 @@ export default function QAWorkflow(props) {
         user={props.user}
         updateStory={props.updateStory}
         submitStory={props.submitStory}
-        qaReviewStory={props.qaReviewStory}
         download={props.download}
         canContinue={hasApprovedTestBasis}
         onStored={(imported) => openTestBasisLibrary("User Story", imported)}
@@ -671,7 +672,7 @@ function RequirementStep({ profile, requirements, intake, setIntake, draft, onDr
     onError: (error) => toast.error(error.message),
   });
   const decide = useMutation({
-    mutationFn: ({ id, decision }) => e2eApi.decideRequirement(id, { decision }),
+    mutationFn: ({ id }) => approvalInboxApi.submitOne("requirement", id),
     onSuccess: () => { toast.success("Đã cập nhật trạng thái Requirement."); requirements.refetch(); },
     onError: (error) => toast.error(error.message),
   });
@@ -864,10 +865,8 @@ export function RequirementLibrary({ items, baselined, decide, bulkDecide, updat
   const toggleSelected = (id) => setSelectedIds((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
   const toggleVisible = () => setSelectedIds((current) => allVisibleSelected ? current.filter((id) => !selectableVisible.some((item) => item._id === id)) : [...new Set([...current, ...selectableVisible.map((item) => item._id)])]);
   const bulkBaseline = (ids, scope) => {
-    if (baselinePending || !ids.length || !window.confirm(`Baseline ${ids.length} mục trong kết quả lọc của đợt hiện tại?`)) return;
-    const reviewNote = window.prompt("Ghi chú duyệt. Nếu dùng ngoại lệ tự duyệt, nêu lý do tối thiểu 10 ký tự.", "");
-    if (reviewNote === null) return;
-    bulkDecide?.mutate({ ids, scope, decision: "Baselined", reviewNote: reviewNote.trim() }, {
+    if (baselinePending || !ids.length || !window.confirm(`Gửi duyệt ${ids.length} mục trong kết quả lọc của đợt hiện tại?`)) return;
+    bulkDecide?.mutate({ ids, scope }, {
       onSuccess: ({ results }) => setSelectedIds(results.filter((entry) => !entry.success).map(({ id }) => id)),
     });
   };
@@ -890,10 +889,7 @@ export function RequirementLibrary({ items, baselined, decide, bulkDecide, updat
     update.mutate({ id: selected._id, body }, { onSuccess: (saved) => { setSelected(saved); setEditing(false); setEditForm(null); } });
   };
   const baseline = (item) => {
-    if (window.confirm(`Chốt ${item.requirementId || "Requirement này"} làm bản chuẩn? Sau khi chốt, mục này sẽ được dùng để sinh Use Case.`)) decide.mutate({ id: item._id, decision: "Baselined" }, { onSuccess: () => { setSelected(null); setReviewConfirmed(false); } });
-  };
-  const reject = (item) => {
-    if (window.confirm(`Từ chối ${item.requirementId || "Requirement này"}? Mục này sẽ không được dùng để sinh Use Case.`)) decide.mutate({ id: item._id, decision: "Rejected" }, { onSuccess: () => { setSelected(null); setReviewConfirmed(false); } });
+    if (window.confirm(`Gửi ${item.requirementId || "Requirement này"} vào Approval Inbox?`)) decide.mutate({ id: item._id, decision: "Baselined" }, { onSuccess: () => { setSelected(null); setReviewConfirmed(false); } });
   };
   const selectedDetails = selected ? [selected.objective, selected.description, selected.actors, selected.inScope, selected.outOfScope, selected.acceptanceCriteria, selected.businessRules, selected.nonFunctionalRequirements, selected.risks, selected.assumptions, selected.dependencies, selected.testDataRequirements, selected.dataRestrictions] : [];
   const completedDetailCount = selectedDetails.filter((value) => Array.isArray(value) ? value.some(Boolean) : Boolean(value)).length;
@@ -932,10 +928,10 @@ export function RequirementLibrary({ items, baselined, decide, bulkDecide, updat
           <Button type="button" size="sm" aria-busy={Boolean(baselineAllPending)} disabled={!readyFiltered.length || baselinePending}
             onClick={() => bulkBaseline(readyFiltered.map((item) => item._id), "all")}>
             {baselineAllPending && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />}
-            {baselineAllPending ? `Đang Baseline tất cả (${bulkDecide.variables.ids.length})…` : `Baseline tất cả (${readyFiltered.length})`}
+            {baselineAllPending ? `Đang gửi duyệt tất cả (${bulkDecide.variables.ids.length})…` : `Gửi duyệt tất cả (${readyFiltered.length})`}
           </Button>
           <span role="status" className="sr-only">
-            {baselinePending ? `Đang Baseline ${bulkDecide.variables.ids.length} mục.` : ""}
+            {baselinePending ? `Đang gửi duyệt ${bulkDecide.variables.ids.length} mục.` : ""}
           </span>
           {baselineIds.length > 0 && <div className="flex items-center gap-2">
             <span className="text-xs font-semibold text-violet-700 dark:text-violet-300">Đã chọn {baselineIds.length}</span>
@@ -989,7 +985,7 @@ export function RequirementLibrary({ items, baselined, decide, bulkDecide, updat
             <DetailList title="Hạn chế dữ liệu" values={selected.dataRestrictions} />
           </>}
         </div>
-        <footer className="border-t border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950">{editing ? <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-xs text-slate-500">Sau khi lưu, điểm chất lượng và danh sách còn thiếu sẽ được tính lại.</p><div className="flex gap-2"><Button variant="outline" disabled={update.isPending} onClick={() => { setEditing(false); setEditForm(null); }}>Hủy</Button><Button disabled={!editForm.title.trim() || !editForm.description.trim() || update.isPending} onClick={saveEdits}>{update.isPending ? "Đang lưu…" : "Lưu nội dung bổ sung"}</Button></div></div> : <><label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm dark:border-slate-700 dark:bg-slate-900"><input type="checkbox" className="mt-0.5 h-4 w-4 accent-violet-600" checked={reviewConfirmed} onChange={(event) => setReviewConfirmed(event.target.checked)} /><span><strong>Tôi đã đọc nội dung chi tiết</strong><span className="mt-0.5 block text-xs text-slate-500">Xác nhận trước khi Baseline hoặc Từ chối Requirement.</span></span></label><div className="mt-3 flex flex-wrap items-center justify-between gap-3"><p className="max-w-md text-xs leading-5 text-slate-500">{canBaselineSelected ? "Baseline cho phép dùng Requirement làm đầu vào chính thức để sinh Use Case." : `Nút Baseline bị khóa vì còn thiếu ${missingBaselineFields.join(", ")}.`}</p><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setSelected(null)}>Đóng</Button>{selected.status !== "Baselined" && <><Button variant="outline" disabled={!reviewConfirmed || decide.isPending} onClick={() => reject(selected)}>Từ chối</Button><Button disabled={!reviewConfirmed || !canBaselineSelected || decide.isPending} onClick={() => baseline(selected)}>{decide.isPending ? "Đang cập nhật…" : "Baseline Requirement"}</Button></>}</div></div></>}</footer>
+        <footer className="border-t border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950">{editing ? <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-xs text-slate-500">Sau khi lưu, điểm chất lượng và danh sách còn thiếu sẽ được tính lại.</p><div className="flex gap-2"><Button variant="outline" disabled={update.isPending} onClick={() => { setEditing(false); setEditForm(null); }}>Hủy</Button><Button disabled={!editForm.title.trim() || !editForm.description.trim() || update.isPending} onClick={saveEdits}>{update.isPending ? "Đang lưu…" : "Lưu nội dung bổ sung"}</Button></div></div> : <><label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm dark:border-slate-700 dark:bg-slate-900"><input type="checkbox" className="mt-0.5 h-4 w-4 accent-violet-600" checked={reviewConfirmed} onChange={(event) => setReviewConfirmed(event.target.checked)} /><span><strong>Tôi đã đọc nội dung chi tiết</strong><span className="mt-0.5 block text-xs text-slate-500">Xác nhận trước khi gửi Requirement vào Approval Inbox.</span></span></label><div className="mt-3 flex flex-wrap items-center justify-between gap-3"><p className="max-w-md text-xs leading-5 text-slate-500">{canBaselineSelected ? "Baseline cho phép dùng Requirement làm đầu vào chính thức để sinh Use Case." : `Nút Baseline bị khóa vì còn thiếu ${missingBaselineFields.join(", ")}.`}</p><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setSelected(null)}>Đóng</Button>{isApprovalPending(selected) ? <ApprovalInboxLink /> : selected.status !== "Baselined" && <Button disabled={!reviewConfirmed || !canBaselineSelected || decide.isPending} onClick={() => baseline(selected)}>{decide.isPending ? "Đang gửi…" : "Gửi duyệt Requirement"}</Button>}</div></div></>}</footer>
       </div>
     </div>}
   </section>;
@@ -1616,13 +1612,13 @@ function UseCaseSpecificationCard({ item, profile, refresh, approveUseCase, conf
       </div>
       {!approved && !editing && (
         <div className="sticky bottom-0 flex justify-end border-t border-slate-200 bg-white/95 p-3 backdrop-blur dark:border-slate-700 dark:bg-slate-900/95">
-          <Button
+          {isApprovalPending(item) ? <ApprovalInboxLink /> : <Button
             size="sm"
-            onClick={() => { const reviewNote = window.prompt("Ghi chú duyệt; nếu tự duyệt hãy nêu lý do Project không có Business Owner khác (tối thiểu 10 ký tự):"); if (reviewNote?.trim()) approveUseCase.mutate({ id: item._id, reviewNote: reviewNote.trim() }); }}
+            onClick={() => approveUseCase.mutate({ id: item._id })}
             disabled={approveUseCase.isPending || item.quality?.canApprove === false}
           >
-            Duyệt Use Case
-          </Button>
+            Gửi duyệt Use Case
+          </Button>}
         </div>
       )}
     </article>
@@ -2043,7 +2039,6 @@ function UserStoryStep({
   user,
   updateStory,
   submitStory,
-  qaReviewStory,
   download,
   onNext,
   onStored,
@@ -2196,7 +2191,6 @@ function UserStoryStep({
             item={item}
             updateStory={updateStory}
             submitStory={submitStory}
-            qaReviewStory={qaReviewStory}
             download={download}
           />
         ))}
@@ -2675,18 +2669,6 @@ function TestPlanning({
     environment: "",
     risks: "",
   });
-  const approve = useMutation({
-    mutationFn: ({ id, reviewNote }) =>
-      executionApi.decidePlan(id, {
-        decision: "Approved",
-        reviewNote,
-      }),
-    onSuccess: () => {
-      toast.success("Đã duyệt Test Plan");
-      qc.invalidateQueries({ queryKey: ["e2e-plans"] });
-    },
-    onError: (error) => toast.error(error.message),
-  });
   const approvedStories = stories.filter(
     (item) => item.approvalStatus === "Approved",
   );
@@ -2838,16 +2820,7 @@ function TestPlanning({
               {item.approvalStatus}
             </Badge>
             <strong className="ml-2">{item.name}</strong>
-            {item.approvalStatus === "PendingApproval" && (
-              <Button
-                className="ml-3"
-                size="sm"
-                disabled={approve.isPending || item.quality?.canApprove === false}
-                onClick={() => { const reviewNote = window.prompt("Ghi chú duyệt; nếu tự duyệt hãy nêu lý do Project không có QA khác (tối thiểu 10 ký tự):"); if (reviewNote?.trim()) approve.mutate({ id: item._id, reviewNote: reviewNote.trim() }); }}
-              >
-                Duyệt Test Plan
-              </Button>
-            )}
+            {item.approvalStatus === "PendingApproval" && <ApprovalInboxLink />}
           </div>
         ))}
       </div>
@@ -3290,19 +3263,6 @@ function ExecutionStep({ project, profile, cases, plans, setActiveStep, requeste
   );
   const runtimeUrl = runtimeUrlForProfile(profile);
   const openedRun = (runs.data || []).find((item) => String(item._id) === String(requestedRun));
-  const approveExecution = useMutation({
-    mutationFn: (id) =>
-      executionApi.decidePlan(id, {
-        decision: "Approved",
-        reviewNote: "Execution Plan đã được duyệt.",
-      }),
-    onSuccess: () => {
-      toast.success("Đã duyệt Execution Plan");
-      qc.invalidateQueries({ queryKey: ["e2e-plans"] });
-      qc.invalidateQueries({ queryKey: ["test-run-detail"] });
-    },
-    onError: (error) => toast.error(error.message),
-  });
   const submitBoardPlan = useMutation({
     mutationFn: (plan) => executionApi.updatePlan(plan._id, {
       approvalStatus: "PendingApproval",
@@ -3372,7 +3332,7 @@ function ExecutionStep({ project, profile, cases, plans, setActiveStep, requeste
                   <div key={item._id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
                     <div className="min-w-0"><strong className="block truncate text-slate-900 dark:text-white">{item.name}</strong><Badge className="mt-1" tone={statusTone[item.approvalStatus] || "slate"}>{item.approvalStatus}</Badge></div>
                     {item.origin === "Board" && item.approvalStatus === "Draft" && <Button size="sm" disabled={submitBoardPlan.isPending} onClick={() => submitBoardPlan.mutate(item)}>Gửi duyệt</Button>}
-                    {item.approvalStatus === "PendingApproval" && <Button size="sm" disabled={approveExecution.isPending} onClick={() => approveExecution.mutate(item._id)}>Duyệt kế hoạch</Button>}
+                    {item.approvalStatus === "PendingApproval" && <ApprovalInboxLink />}
                   </div>
                 ))}
                 {!executionPlans.length && <p className="py-4 text-sm text-slate-500">Chưa có Execution Plan trong phạm vi này.</p>}
@@ -3528,8 +3488,6 @@ function TestPlanPrintPreview({ plan, risks, planTypeLabel }) {
 
 function TestPlanDocument({
   plan,
-  onApprove,
-  approving,
   isDraft = false,
   onEdit,
   onSupplement,
@@ -3689,11 +3647,7 @@ function TestPlanDocument({
             Chỉnh sửa
           </Button>
         )}
-        {!isDraft && approval === "PendingApproval" && (
-          <Button size="sm" disabled={approving || plan.quality?.canApprove === false} onClick={onApprove}>
-            Duyệt Feature Test Plan
-          </Button>
-        )}
+        {!isDraft && approval === "PendingApproval" && <ApprovalInboxLink />}
       </footer>
     </article>
   );
@@ -4448,7 +4402,6 @@ function TestPlanningDocumentEditor({ activeProject, profile, requirements = [],
     },
     onSuccess: (saved, submitForReview) => { toast.success(submitForReview === false ? "Đã lưu Test Plan Draft" : editingPlanId ? "Đã cập nhật và gửi QA rà soát" : "Đã gửi Test Plan cho QA duyệt"); if (submitForReview === false) { setEditingPlanId(saved?._id || editingPlanId); setImportNeedsDraftSave(false); } else { setEditingPlanId(""); setImportReport(null); setImportSource(null); setImportNeedsDraftSave(false); } qc.invalidateQueries({ queryKey: ["e2e-plans"] }); if (submitForReview !== false) onNext(); }, onError: (error) => toast.error(error.message),
   });
-  const approve = useMutation({ mutationFn: ({ id, reviewNote }) => executionApi.decidePlan(id, { decision: "Approved", reviewNote }), onSuccess: () => { toast.success("Đã duyệt Test Plan"); qc.invalidateQueries({ queryKey: ["e2e-plans"] }); }, onError: (error) => toast.error(error.message) });
   const summary = (plan) => <div className="grid gap-2 text-xs text-slate-600 dark:text-slate-300 sm:grid-cols-3"><span><b>Phạm vi:</b> {plan.scope || "Chưa khai báo"}</span><span><b>Môi trường:</b> {plan.environment || "Chưa khai báo"}</span><span><b>Rủi ro:</b> {(plan.risks || []).length || 0} mục</span></div>;
   const approvedPlanCount = items.filter((item) => item.approvalStatus === "Approved").length;
   const pendingPlanCount = items.filter((item) => item.approvalStatus === "PendingApproval").length;
@@ -4637,7 +4590,7 @@ function TestPlanningDocumentEditor({ activeProject, profile, requirements = [],
       <div key={item._id} className="rounded-xl border border-indigo-200 bg-indigo-50/50 dark:border-indigo-900 dark:bg-slate-900">
         <details className="p-4">
           <summary className="cursor-pointer list-none"><div className="flex flex-wrap items-center justify-between gap-2"><div><Badge tone={statusTone[item.approvalStatus] || "slate"}>{item.approvalStatus}</Badge><p className="mt-2 text-sm font-semibold">{item.name}</p></div><span className="text-xs font-semibold text-violet-700 dark:text-violet-300">Xem chi tiết</span></div><div className="mt-3">{summary(item)}</div></summary>
-          <div className="mt-4 border-t pt-4 dark:border-slate-700"><TestPlanDocument plan={item} project={activeProject} approving={approve.isPending} onEdit={() => editSavedPlan(item)} onSupplement={() => supplementSavedPlan(item)} onApprove={() => { const reviewNote = window.prompt("Ghi chú duyệt; nếu tự duyệt hãy nêu lý do Project không có QA khác (tối thiểu 10 ký tự):"); if (reviewNote?.trim()) approve.mutate({ id: item._id, reviewNote: reviewNote.trim() }); }} /></div>
+          <div className="mt-4 border-t pt-4 dark:border-slate-700"><TestPlanDocument plan={item} project={activeProject} onEdit={() => editSavedPlan(item)} onSupplement={() => supplementSavedPlan(item)} /></div>
         </details>
         {["Draft", "Rejected"].includes(item.approvalStatus) && (
           <div className="flex justify-end border-t border-indigo-100 bg-indigo-50/60 px-4 py-3 dark:border-indigo-900 dark:bg-indigo-950/30">

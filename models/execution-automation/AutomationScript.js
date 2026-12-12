@@ -36,6 +36,7 @@ const schema = new mongoose.Schema({
   rootScript: { type: mongoose.Schema.Types.ObjectId, ref: 'AutomationScript', default: null, index: true },
   supersedes: { type: mongoose.Schema.Types.ObjectId, ref: 'AutomationScript', default: null },
   revision: { type: Number, min: 1, default: 1 },
+  approvalRequest: require('../../services/approvalRequestService').approvalRequestFields,
   status: { type: String, enum: ['Generated', 'Validated', 'Approved', 'Rejected'], default: 'Generated' },
   validation: [{ level: { type: String, enum: ['warning', 'error'] }, message: String, stepNumber: Number, line: Number, column: Number, code: String }],
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },

@@ -1,5 +1,6 @@
+import { ApprovalInboxLink } from '@/features/approvals/ApprovalInboxLink'
 import { useState } from 'react'
-import { AlertTriangle, Check, ChevronDown, ChevronUp, Clock3, Code2, Edit3, ListChecks, Send, XCircle } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronUp, Clock3, Code2, Edit3, ListChecks, Send } from 'lucide-react'
 import { Badge, Button, Dialog, Input, Select, Textarea } from '@/components/ui'
 import { idOf } from '@/lib/utils'
 import { DocumentQualityBadge, DocumentQualityNotice } from '@/components/common/DocumentQuality'
@@ -10,16 +11,13 @@ const prettyData = (value) => {
   if (!value || typeof value !== 'object' || Array.isArray(value) && value.length === 0) return 'Chưa khai báo dữ liệu kiểm thử.'
   try { return JSON.stringify(value, null, 2) } catch { return String(value) }
 }
-export default function TestCaseCard({ testCase, canApprove, canSubmitReview, pendingReview, reviewers, onEdit, onSubmitReview, onDecision, busy, inlineReview = false, sources, reviewControls, reviewPreview, currentUserId }) {
+export default function TestCaseCard({ testCase, canSubmitReview, reviewers, onEdit, onSubmitReview, busy, inlineReview = false, sources, reviewControls, reviewPreview, currentUserId }) {
   const [expanded, setExpanded] = useState(testCase.generatedFrom === 'SystemE2E'); const [editOpen, setEditOpen] = useState(false); const [reviewOpen, setReviewOpen] = useState(false)
   const statusTone = { Draft: 'purple', NeedsReview: 'amber', Approved: 'green', Active: 'green', Rejected: 'red' }
   const reviewable = ['Draft', 'Rejected'].includes(testCase.status || 'Draft')
   const actions = <div className={inlineReview ? 'flex flex-wrap items-center gap-2' : 'flex flex-wrap items-center gap-2 p-4'}>
     <Button variant="outline" size="sm" onClick={() => setEditOpen(true)} disabled={busy || testCase.status === 'NeedsReview' || (!testCase.e2e?.systemProfile && ['Approved', 'Active'].includes(testCase.status))}><Edit3 className="h-3.5 w-3.5" />Sửa</Button>
-    {pendingReview && canApprove ? <>
-      <Button size="sm" disabled={busy || testCase.quality?.canApprove === false} onClick={() => onDecision(pendingReview, 'Approved')}><Check className="h-3.5 w-3.5" />Duyệt</Button>
-      <Button variant="danger" size="sm" disabled={busy} onClick={() => onDecision(pendingReview, 'Rejected')}><XCircle className="h-3.5 w-3.5" />Từ chối</Button>
-    </> : reviewable && (canSubmitReview || inlineReview) ? (
+    {testCase.status === 'NeedsReview' ? <><ApprovalInboxLink /></> : reviewable && (canSubmitReview || inlineReview) ? (
       <Button size="sm" className={inlineReview ? undefined : 'ml-auto'} onClick={() => setReviewOpen(true)} disabled={!canSubmitReview || busy || testCase.quality?.canApprove === false} title={!canSubmitReview ? 'Tài khoản chưa có quyền gửi duyệt Test Case' : undefined}><Send className="h-3.5 w-3.5" />Gửi duyệt</Button>
     ) : testCase.status === 'NeedsReview' ? <span className="ml-auto flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-300"><AlertTriangle className="h-3.5 w-3.5" />Đang chờ người duyệt xử lý</span> : null}
   </div>

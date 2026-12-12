@@ -104,6 +104,7 @@ app.use('/api/v1', reportRoutes);
 app.use('/api/v1', collaborationRoutes);
 app.use('/api/v1', boardRoutes);
 app.use('/api/v1', automationLabRoutes);
+app.use('/api/v1', require('./routes/approvalInboxRoutes'));
 app.use('/api/v1', agileIssueRoutes);
 app.use('/api/v1', require('./routes/automationResourcesRoutes'));
 

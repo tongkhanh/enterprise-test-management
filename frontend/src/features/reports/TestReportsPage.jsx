@@ -1,3 +1,4 @@
+import { ApprovalInboxLink } from '@/features/approvals/ApprovalInboxLink'
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Download, FileSpreadsheet, Sparkles, X } from "lucide-react";
@@ -28,8 +29,6 @@ export default function TestReportsPage() {
     queryFn: workspaceApi.projects,
   });
   const active = project || projects.data?.[0]?._id || "";
-  const current = (projects.data || []).find((item) => item._id === active);
-  const canManage = ["Owner", "QA_Manager"].includes(current?.currentRole);
   const runs = useQuery({
     queryKey: ["test-runs", active],
     queryFn: () => executionApi.runs(active),
@@ -48,14 +47,7 @@ export default function TestReportsPage() {
     },
     onError: (error) => toast.error(error.message),
   });
-  const decide = useMutation({
-    mutationFn: ({ id, ...body }) => executionApi.decideReport(id, body),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["test-reports", active] });
-      toast.success("Đã cập nhật quyết định Report");
-    },
-    onError: (error) => toast.error(error.message),
-  });
+
   const saveCompletion = useMutation({ mutationFn: () => executionApi.updateRun(completionRun, { completionReview: { ...completion, residualRisks: completion.residualRisks.split('\n').filter(Boolean), deviations: completion.deviations.split('\n').filter(Boolean), lessonsLearned: completion.lessonsLearned.split('\n').filter(Boolean) } }), onSuccess: () => { qc.invalidateQueries({ queryKey: ['test-runs', active] }); toast.success('Đã lưu đánh giá hoàn tất và residual risk') }, onError: (error) => toast.error(error.message) });
   const download = async (item, format) => {
     try {
@@ -192,39 +184,7 @@ export default function TestReportsPage() {
                   )}
                 />
               </details>
-              {canManage && item.status === "PendingApproval" && (
-                <div className="mt-4 flex gap-2 border-t pt-3 dark:border-slate-800">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      const reviewNote = window.prompt("Lý do từ chối Report:");
-                      if (reviewNote?.trim())
-                        decide.mutate({
-                          id: item._id,
-                          decision: "Rejected",
-                          reviewNote,
-                        });
-                    }}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    Từ chối
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      decide.mutate({
-                        id: item._id,
-                        decision: "Approved",
-                        reviewNote: "Đã kiểm tra số liệu và nội dung báo cáo.",
-                      })
-                    }
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    Duyệt Report
-                  </Button>
-                </div>
-              )}
+              {item.status === "PendingApproval" && <div className="mt-4"><ApprovalInboxLink /></div>}
               {item.status === "Approved" && (
                 <div className="mt-4 flex flex-wrap gap-2 border-t pt-3 dark:border-slate-800">
                   {formats.map(([format, label]) => (

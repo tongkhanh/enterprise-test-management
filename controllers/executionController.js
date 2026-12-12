@@ -239,7 +239,7 @@ const listPlanApprovals = async (req, res) => {
   const projectIds = await getAccessibleProjectIds(req.user);
   const plans = await TestPlan.find({
     project: { $in: projectIds },
-    kind: 'TestPlan',
+    kind: { $in: ['TestPlan', 'ExecutionPlan'] },
     approvalStatus: { $in: ['PendingApproval', 'Approved', 'Rejected'] },
   })
     .sort({ updatedAt: -1 }).limit(200)

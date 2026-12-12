@@ -49,6 +49,7 @@ const requirementSchema = new Schema({
   references: { type: [{ category: { type: String, enum: ['URL', 'API', 'UI', 'Database', 'Log', 'SourceCode', 'Other'] }, role: { type: String, enum: ['Reference', 'OfficialSource'], default: 'Reference' }, title: String, value: String }], default: [] },
   revision: { type: Number, default: 1 },
   revisionHistory: { type: [{ revision: Number, changedAt: Date, changedBy: { type: Schema.Types.ObjectId, ref: 'User' }, snapshot: Schema.Types.Mixed }], default: [] },
+  approvalRequest: require('../../services/approvalRequestService').approvalRequestFields,
   status: { type: String, enum: ['Draft', 'Reviewed', 'Baselined', 'Rejected', 'Changed', 'Retired'], default: 'Draft', index: true },
   reviewNote: { type: String, trim: true, maxlength: 2000, default: '' },
   baselinedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },

@@ -301,6 +301,7 @@ const decideRequirement = async (req, res) => {
   if (!item) throw new AppError('Requirement không tồn tại.', 404);
   const access = await assertProjectAccess(req.user, item.project, { manage: true });
   if (!canConfirmBusiness(access)) throw new AppError('Chỉ Business Owner mới có thể Baseline Requirement.', 403);
+  require('../services/approvalRequestService').assertApprovalVersion(req.body, item);
   const decision = req.body.decision;
   if (!['Reviewed', 'Baselined', 'Rejected'].includes(decision)) throw new AppError('Quyết định Requirement không hợp lệ.', 400);
   if (decision === 'Baselined') { const data = normalize(item.toObject(), { source: item.source }); validate(data); item.approvalException = await authorizeArtifactApproval({ projectId: item.project, actorId: req.user._id, creatorId: item.createdBy, responsibility: 'Business', reason: req.body.reviewNote }); }

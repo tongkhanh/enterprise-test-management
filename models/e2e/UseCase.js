@@ -21,6 +21,7 @@ const useCaseSchema = new Schema({
   alternateFlows: { type: [String], default: [] }, exceptionFlows: { type: [String], default: [] },
   postconditions: { type: [String], default: [] }, risk: { type: String, enum: ['Critical', 'High', 'Medium', 'Low'], default: 'Medium' },
   businessRules: { type: [String], default: [] }, assumptions: { type: [String], default: [] }, dependencies: { type: [String], default: [] },
+  approvalRequest: require('../../services/approvalRequestService').approvalRequestFields,
   status: { type: String, enum: ['Draft', 'PendingApproval', 'Approved', 'Rejected', 'Retired'], default: 'Draft', index: true },
   reviewNote: { type: String, default: '' }, approvedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null }, approvedAt: { type: Date, default: null },
   approvalException: {

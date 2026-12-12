@@ -86,8 +86,12 @@ test('recording', async ({ page }) => {
     const project = await m.Project.create({ name: 'Test Project', key: 'WORKFLOW', workspace: workspace._id, lead: owner._id });
     const session = await m.UserSession.create({ user: owner._id, token: 'workflow-test', ipAddress: '127.0.0.1', expiresAt: new Date(Date.now() + 600000) });
     const token = jwt.sign({ id: owner._id, sessionId: session._id }, process.env.JWT_SECRET);
-    const request = async (route, method = 'GET', body, status = 200) => {
-      const response = await fetch(base + route, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, ...(body && { body: JSON.stringify(body) }) });
+    const tester = await m.User.create({ fullName: 'Tester', email: 'tester@example.test', passwordHash: 'unused', role: role._id });
+    await m.WorkspaceMembership.create({ workspace: workspace._id, user: tester._id, role: 'Tester' });
+    const testerSession = await m.UserSession.create({ user: tester._id, token: 'tester-workflow', ipAddress: '127.0.0.1', expiresAt: new Date(Date.now() + 600000) });
+    const testerToken = jwt.sign({ id: tester._id, sessionId: testerSession._id }, process.env.JWT_SECRET);
+    const request = async (route, method = 'GET', body, status = 200, requestToken = token) => {
+      const response = await fetch(base + route, { method, headers: { Authorization: `Bearer ${requestToken}`, 'Content-Type': 'application/json' }, ...(body && { body: JSON.stringify(body) }) });
       const json = await response.json();
       assert.equal(response.status, status, JSON.stringify(json));
       return json.data;
@@ -168,7 +172,17 @@ test('recording', async ({ page }) => {
       assert.equal(trial.environment, String(environment._id));
       // The mocked queue does not start a worker. Record the successful trial result.
       await m.AutomationRun.updateOne({ _id: trial._id }, { status: 'Passed', completedAt: new Date() });
-      await request(`/automation-scripts/${id}/review`, 'PATCH', { status: 'Approved' });
+      const queue = await request('/approval-inbox/script/submit', 'POST', { ids: [id, id] }, 200, testerToken);
+      assert.equal(queue.summary.succeeded, 1);
+      const item = (await request('/approval-inbox/items')).find(entry => entry.type === 'script' && entry._id === id);
+      assert.equal(item.status, 'Pending');
+      assert.equal(item.canDecide, true);
+      const submitted = (await request('/approval-inbox/items', 'GET', undefined, 200, testerToken)).find(entry => entry._id === id);
+      assert.equal(submitted.submitted, true);
+      assert.equal(submitted.canDecide, false);
+      await request(`/automation-scripts/${id}/review`, 'PATCH', { status: 'Approved', approvalVersion: item.version }, 403, testerToken);
+      await request(`/automation-scripts/${id}/review`, 'PATCH', { status: 'Approved', approvalVersion: '2020-01-01' }, 409);
+      await request(`/automation-scripts/${id}/review`, 'PATCH', { status: 'Approved', approvalVersion: item.version });
     };
     await approveAfterTrial(generated._id);
     const runBeforeExecution = await request(`/test-runs/${auto._id}`);

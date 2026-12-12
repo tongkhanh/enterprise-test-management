@@ -64,9 +64,7 @@ export default function AiTestGeneratorPage() {
     typeof next === 'function' ? next(current) : next
   ))
 
-  const canApprove = user?.role?.permissions?.includes('testcase:approve') || false
   const canSubmitReview = user?.role?.permissions?.includes('testcase:create') || false
-  const reviewsQuery = useQuery({ queryKey: ['generator-reviews', user?._id, cases.map(idOf).join(',')], queryFn: () => testCaseApi.reviews(`status=Pending&reviewer=${idOf(user)}&limit=100`), enabled: canApprove && cases.length > 0 })
   // Backend approval policy decides whether the selected member is an
   // independent QA, the Workspace Owner fallback, or a valid self-review.
   const reviewers = useMemo(() => membersQuery.data || [], [membersQuery.data])
@@ -128,8 +126,7 @@ export default function AiTestGeneratorPage() {
   })
   const editMutation = useMutation({ mutationFn: ({ id, body }) => testCaseApi.update(id, body), onSuccess: (updated) => { setCases((current) => current.map((item) => idOf(item) === idOf(updated) ? updated : item)); queryClient.invalidateQueries({ queryKey: ['ai-generated-test-cases'] }); toast.success('Đã lưu thay đổi Test Case.') }, onError: (error) => toast.error(error.message) })
   const reviewMutation = useMutation({ mutationFn: ({ id, body }) => testCaseApi.submitReview(id, body), onSuccess: (_, variables) => { setCases((current) => current.map((item) => idOf(item) === variables.id ? { ...item, status: 'NeedsReview' } : item)); toast.success('Đã gửi QA Manager phê duyệt.'); queryClient.invalidateQueries({ queryKey: ['generator-reviews'] }); queryClient.invalidateQueries({ queryKey: ['ai-generated-test-cases'] }) }, onError: (error) => toast.error(error.message) })
-  const decisionMutation = useMutation({ mutationFn: ({ reviewId, decision, note }) => testCaseApi.decide(reviewId, { decision, reviewNote: note }), onSuccess: (result) => { setCases((current) => current.map((item) => idOf(item) === idOf(result.testCase) ? result.testCase : item)); toast.success(result.review.status === 'Approved' ? 'Test Case đã được duyệt và đưa vào Backlog.' : 'Đã từ chối Test Case.'); queryClient.invalidateQueries({ queryKey: ['generator-reviews'] }); queryClient.invalidateQueries({ queryKey: ['approval-inbox'] }); queryClient.invalidateQueries({ queryKey: ['kanban-board'] }) }, onError: (error) => toast.error(error.message) })
-  const busy = editMutation.isPending || reviewMutation.isPending || decisionMutation.isPending
+  const busy = editMutation.isPending || reviewMutation.isPending
 
   const payload = () => ({ projectId: form.projectId, userStoryId: form.userStoryId, testSuiteId: form.testSuiteId, documentIds: form.documentIds || [], targetUrl: form.targetUrl.trim(), viewportWidth: Number(form.viewportWidth), viewportHeight: Number(form.viewportHeight) })
   const updateForm = (next) => {
@@ -140,7 +137,6 @@ export default function AiTestGeneratorPage() {
   }
   const analyze = (event) => { event.preventDefault(); const next = validate(form); setErrors(next); if (!Object.keys(next).length) analyzeMutation.mutate(payload()) }
   const generate = () => { const next = validate(form, true); setErrors(next); if (Object.keys(next).length) return toast.error('Vui lòng bổ sung các trường bắt buộc.'); if (needsStoryApproval && story?.approvalStatus !== 'Approved') return toast.error('User Story do AI đề xuất cần được QA Manager duyệt trước khi sinh Test Case.'); generateMutation.mutate(payload()) }
-  const decide = (review, decision) => { if (!review) return; const note = window.prompt(decision === 'Rejected' ? 'Lý do từ chối Test Case:' : 'Ghi chú phê duyệt:', decision === 'Approved' ? 'Đã kiểm tra steps, expected result và selectors.' : ''); if (note === null) return; decisionMutation.mutate({ reviewId: idOf(review), decision, note }) }
   const reset = () => { generatorContext.reset(ownerId); setErrors({}); setRawOpen(false) }
   const openSuiteDialog = () => {
     if (!form.projectId) return toast.error('Hãy chọn Project trước khi tạo Test Suite.')
@@ -173,7 +169,7 @@ export default function AiTestGeneratorPage() {
       {!suitesQuery.isFetching && !(suitesQuery.data || []).length && <p className="px-5 pb-5 text-xs text-amber-700 dark:text-amber-300">Project này chưa có Test Suite. Bấm “Tạo Test Suite” để tiếp tục.</p>}
     </Card>}
     {generateMutation.isPending && <TestCasesSkeleton />}
-    {cases.length > 0 && !generateMutation.isPending && <section><div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-end"><div><p className="text-xs font-bold uppercase tracking-[.14em] text-primary">Generated drafts</p><h2 className="mt-1 text-xl font-bold">{cases.length} Test Case được tạo</h2><p className="mt-1 text-sm text-muted-foreground">Mở từng card để xem Steps, Expected Result, Test Data và Selectors.</p></div><Badge tone="amber">Cần người kiểm tra</Badge></div><div className="grid gap-4 2xl:grid-cols-2">{cases.map((testCase) => <TestCaseCard key={idOf(testCase)} testCase={testCase} canApprove={canApprove} canSubmitReview={canSubmitReview} pendingReview={(reviewsQuery.data || []).find((review) => idOf(review.testCase) === idOf(testCase) && idOf(review.reviewer) === idOf(user) && idOf(review.requestedBy) !== idOf(user) && idOf(review.testCase?.createdBy || testCase.createdBy) !== idOf(user))} reviewers={reviewers} busy={busy} onEdit={(id, body) => editMutation.mutateAsync({ id, body })} onSubmitReview={(id, body) => reviewMutation.mutateAsync({ id, body })} onDecision={decide} />)}</div></section>}
+    {cases.length > 0 && !generateMutation.isPending && <section><div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-end"><div><p className="text-xs font-bold uppercase tracking-[.14em] text-primary">Generated drafts</p><h2 className="mt-1 text-xl font-bold">{cases.length} Test Case được tạo</h2><p className="mt-1 text-sm text-muted-foreground">Mở từng card để xem Steps, Expected Result, Test Data và Selectors.</p></div><Badge tone="amber">Cần người kiểm tra</Badge></div><div className="grid gap-4 2xl:grid-cols-2">{cases.map((testCase) => <TestCaseCard key={idOf(testCase)} testCase={testCase} canSubmitReview={canSubmitReview} reviewers={reviewers} busy={busy} onEdit={(id, body) => editMutation.mutateAsync({ id, body })} onSubmitReview={(id, body) => reviewMutation.mutateAsync({ id, body })} />)}</div></section>}
     <Dialog open={suiteDialogOpen} onOpenChange={setSuiteDialogOpen} title="Tạo Test Suite" description="Suite này thuộc Project đang chọn và sẽ được chọn tự động sau khi tạo.">
       <form className="space-y-4" onSubmit={createSuite}>
         <label className="block"><span className="label">Tên Test Suite <b className="text-danger">*</b></span><Input autoFocus value={suiteDraft.name} onChange={(event) => setSuiteDraft((current) => ({ ...current, name: event.target.value }))} placeholder="Ví dụ: Kiểm thử đăng nhập" maxLength={200} /></label>
