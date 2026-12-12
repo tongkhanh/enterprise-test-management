@@ -72,6 +72,10 @@ automationLabApi.dockerStatus = async () => ({available:true});
 automationLabApi.environments = async () => [{_id:'environment',name:'Synthetic environment',status:'Ready',targetUrl:'https://example.test/'}];
 const labCase = {_id:'case',title:'Synthetic login',status:'Approved',updatedAt:caseUpdatedAt,testSuite:{_id:'suite',name:'Synthetic suite'}};
 testCaseApi.listAll = async () => [labCase];
+testCaseApi.get = async (id) => {
+  if (id !== labCase._id) throw new Error('Unexpected fixture Test Case: ' + id);
+  return { ...labCase, testSteps: execution.testCase.testSteps };
+};
 automationLabApi.scripts = async () => [{_id:'script',testCase:labCase,engine:'Playwright',status:'Approved',sourceCaseUpdatedAt:caseUpdatedAt,filename:'fixture.spec.js',code:'approved fixture script'}];
 automationLabApi.createBatch = async () => ({groupId:'group',runs:[{_id:'standalone-job',status:'Passed',progress:100,attempt:1,engine:'Playwright'}]});
 automationLabApi.run = async (id) => ({_id:id,status:'Passed',progress:100,attempt:1,engine:'Playwright'});
@@ -267,7 +271,7 @@ try {
   await page.getByRole('heading', {name:'Results & Triage', exact:true}).waitFor();
   await page.getByText('Chờ xác nhận QA', {exact:true}).waitFor();
   assert.equal(await page.getByRole('link', {name:'Đánh giá hoàn tất & báo cáo'}).count(),0);
-  assert.equal(await page.getByRole('button', {name:'Ghi Bug Log',exact:true}).isEnabled(),false);
+  assert.equal(await page.getByRole('button', {name:'Ghi Bug Log',exact:true}).count(),0);
   await page.getByRole('textbox', {name:'Ghi chú kết quả'}).fill('Confirmed failure with evidence');
   await page.getByLabel('Thời gian thực hiện (phút)').fill('1.25');
   await page.getByRole('button', {name:'Lưu kết quả QA',exact:true}).click();
