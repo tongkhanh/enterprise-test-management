@@ -12,6 +12,8 @@ import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
+  BarChart3,
+  Bot,
   Columns2,
   CalendarDays,
   ChevronLeft,
@@ -23,7 +25,10 @@ import {
   FileUp,
   Download,
   Layers3,
+  ListChecks,
+  Plus,
   Search,
+  Server,
   Sparkles,
   RotateCcw,
   X,
@@ -70,7 +75,8 @@ function ImportUndoButton({ profileId, artifactType, onDone }) {
     onError: (error) => toast.error(error.message || "Không thể hoàn tác lần nhập."),
   });
   if (!latest) return null;
-  return <Button size="sm" variant="outline" disabled={rollback.isPending} onClick={() => { if (window.confirm(`Hoàn tác lần nhập ${latest.fileName}? Bản nháp chưa được tham chiếu sẽ bị xóa; tài liệu đã liên kết sẽ chuyển sang Retired.`)) rollback.mutate(); }}><RotateCcw className="h-4 w-4" />{rollback.isPending ? "Đang hoàn tác…" : `Hoàn tác lần nhập · ${latest.artifactCount}`}</Button>;
+  const retainedStatus = artifactType === "UserStory" ? "Cancelled" : "Retired";
+  return <Button size="sm" variant="outline" disabled={rollback.isPending} onClick={() => { if (window.confirm(`Hoàn tác lần nhập ${latest.fileName}? Bản nháp chưa được tham chiếu sẽ bị xóa; tài liệu đã liên kết sẽ chuyển sang ${retainedStatus} để giữ truy vết.`)) rollback.mutate(); }}><RotateCcw className="h-4 w-4" />{rollback.isPending ? "Đang hoàn tác…" : `Hoàn tác lần nhập · ${latest.artifactCount}`}</Button>;
 }
 const runtimeUrlForProfile = (profile) =>
   profile?.environment
@@ -91,7 +97,7 @@ const executionWorkspaceLabels = {
   agile: "Bàn giao Agile",
   runtime: "Môi trường chạy",
   automation: "Automation",
-  execution: "Kế hoạch & Đợt chạy",
+  execution: "Thực thi Test Run",
   result: "Kết quả & báo cáo",
 };
 const sourceTabs = [
@@ -367,6 +373,7 @@ export default function QAWorkflow(props) {
     ),
     execution: (
       <ExecutionStep
+        key={activeProject}
         setActiveStep={setActiveStep}
         project={activeProject}
         profile={currentProfile}
@@ -429,12 +436,35 @@ export default function QAWorkflow(props) {
 
   return (
     <div className={`e2e-workflow space-y-5 pb-8 ${executionWorkspace ? "" : "document-workflow"}`}>
-      <PageHeader
-        eyebrow={executionWorkspace ? "Test execution workspace" : "QA delivery workflow"}
-        title={executionWorkspace ? executionWorkspaceLabels[activeStep] : "Luồng E2E theo quy trình QA"}
-        description={executionWorkspace ? "Chạy các Test Case trong Test Run, ghi kết quả riêng từng case và thu evidence mà không quay lại luồng tạo tài liệu." : "Chọn đúng mục tiêu cho lần làm việc này. Mọi tài liệu được lưu độc lập, nên bạn có thể dừng và quay lại bất cứ lúc nào."}
-        actions={executionWorkspace ? <div className="flex flex-wrap gap-2"><Button variant="outline" asChild><Link to={`/board?project=${activeProject}`}>Quay lại Test Board</Link></Button><Button variant="outline" asChild><Link to={`/ai-generator?${new URLSearchParams({ project: String(activeProject || ""), profile: String(currentProfile?._id || ""), step: "documents" }).toString()}`}><FileCheck2 className="h-4 w-4" />Tài liệu nguồn</Link></Button></div> : currentProfile && <Button variant="outline" asChild><Link to={`/documents?${new URLSearchParams({ project: String(activeProject || ""), profile: String(currentProfile._id || "") }).toString()}`}><FileCheck2 className="h-4 w-4" />Mở thư viện tài liệu</Link></Button>}
-      />
+      {executionWorkspace ? <header className="flex flex-wrap items-center justify-between gap-x-8 gap-y-4 rounded-2xl border border-indigo-700 bg-gradient-to-br from-slate-950 via-indigo-950 to-violet-800 px-5 py-5 text-white shadow-lg shadow-indigo-900/15 sm:px-6">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-indigo-300/40 bg-indigo-400/25 text-indigo-100">
+            <ClipboardCheck aria-hidden="true" className="h-5 w-5" />
+          </span>
+          <h1 className="text-xl font-bold tracking-tight sm:text-2xl">{executionWorkspaceLabels[activeStep]}</h1>
+        </div>
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="w-full min-w-0 sm:w-56">
+            <label className="mb-1 block text-xs font-semibold text-indigo-100" htmlFor="execution-project">Project đang xem</label>
+            <Select id="execution-project" className="border-indigo-300 bg-indigo-100 font-bold text-indigo-950 hover:bg-indigo-200 focus:ring-indigo-300 [&>option]:bg-indigo-100 dark:border-indigo-500 dark:bg-indigo-900 dark:text-indigo-50 dark:[&>option]:bg-indigo-900" value={activeProject}
+              disabled={projects.isPending || !(projects.data || []).length}
+              onChange={(event) => {
+                const nextProject = event.target.value;
+                if (nextProject && nextProject !== activeProject) {
+                  navigate({ pathname: "/test-execution", search: "?" + new URLSearchParams({ project: nextProject, step: activeStep }).toString() });
+                }
+              }}>
+              <option value="" disabled>{projects.isPending ? "Đang tải Project…" : projects.isError ? "Không tải được Project" : "Chọn Project"}</option>
+              {(projects.data || []).map((item) => <option key={item._id} value={item._id}>{item.key ? `${item.key} · ` : ""}{item.name}</option>)}
+            </Select>
+          </div>
+          <Button variant="outline" className="border-indigo-300/50 bg-indigo-900 text-white hover:bg-indigo-800 dark:border-indigo-400/50 dark:bg-indigo-900 dark:text-white" asChild><Link to={`/board?project=${activeProject}`}>Quay lại Test Board</Link></Button>
+          <Button variant="outline" className="border-indigo-300/50 bg-indigo-900 text-white hover:bg-indigo-800 dark:border-indigo-400/50 dark:bg-indigo-900 dark:text-white" asChild><Link to={`/ai-generator?${new URLSearchParams({ project: String(activeProject || ""), profile: String(currentProfile?._id || ""), step: "documents" }).toString()}`}><FileCheck2 className="h-4 w-4" />Tài liệu nguồn</Link></Button>
+        </div>
+      </header> : <PageHeader eyebrow="QA delivery workflow" title="Luồng E2E theo quy trình QA"
+        description="Chọn đúng mục tiêu cho lần làm việc này. Mọi tài liệu được lưu độc lập, nên bạn có thể dừng và quay lại bất cứ lúc nào."
+        actions={currentProfile && <Button variant="outline" asChild><Link to={`/documents?${new URLSearchParams({ project: String(activeProject || ""), profile: String(currentProfile._id || "") }).toString()}`}><FileCheck2 className="h-4 w-4" />Mở thư viện tài liệu</Link></Button>}
+      />}
       {!executionWorkspace && <WorkflowRunPanel
         profile={currentProfile}
         profiles={profiles.data || []}
@@ -506,8 +536,18 @@ export default function QAWorkflow(props) {
           </div>}
         </div>
       </Card>}
-      {executionWorkspace && <section className="border-y border-violet-200/80 py-3 dark:border-violet-900"><div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between"><div><p className="text-xs font-bold uppercase tracking-wide text-violet-700 dark:text-violet-300">Khu vực thực thi</p><p className="mt-1 text-sm font-semibold text-slate-700 dark:text-slate-200">{executionWorkspaceLabels[activeStep]} · Project {projects.data?.find((item) => String(item._id) === String(activeProject))?.name || "đang chọn"}</p></div><nav aria-label="Các bước thực thi" className="flex flex-wrap gap-5">{[["runtime", "Môi trường"], ["automation", "Tự động hóa"], ["execution", "Kế hoạch & Đợt chạy"], ["result", "Báo cáo"]].map(([id, label]) => <button key={id} type="button" aria-current={activeStep === id ? "page" : undefined} onClick={() => setActiveStep(id)} className={`border-b-2 px-1 pb-2 text-sm font-semibold transition ${activeStep === id ? "border-violet-600 text-violet-700 dark:border-violet-400 dark:text-violet-300" : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100"}`}>{label}</button>)}</nav></div></section>}
-      {activeStep === "documents" || currentProfile || activeStep === "requirement" || (activeStep === "execution" && props.requestedRun) ? (
+      {executionWorkspace && (
+        <nav aria-label="Khu vực thực thi" className="grid grid-cols-2 gap-2 rounded-xl border border-indigo-200 bg-indigo-100/80 p-2 dark:border-indigo-800 dark:bg-indigo-950 sm:flex sm:flex-wrap">
+          {[["runtime", "Môi trường", Server], ["automation", "Tự động hóa", Bot], ["execution", "Test Run", ListChecks], ["result", "Báo cáo", BarChart3]].map(([id, label, Icon]) => (
+            <button key={id} type="button" aria-current={activeStep === id ? "page" : undefined} onClick={() => setActiveStep(id)}
+              className={`flex min-h-10 items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600 ${activeStep === id ? "bg-violet-700 text-white shadow-sm dark:bg-violet-500 dark:text-slate-950" : "text-indigo-950 hover:bg-indigo-200 dark:text-indigo-100 dark:hover:bg-indigo-900"}`}>
+              <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />{label}
+            </button>
+          ))}
+        </nav>
+      )}
+      {activeStep === "documents" || currentProfile || activeStep === "requirement" ||
+      (activeStep === "execution" && (props.requestedRun || (executionWorkspace && activeProject))) ? (
         activeStep === "requirement" ? requirementContent : content[activeStep === "review" ? "suite" : activeStep]
       ) : (
         <Blocked
@@ -2160,6 +2200,7 @@ function UserStoryStep({
         ))}
         {sourceStories.length > 0 && <BatchUserStoryFileRevision key={profile?._id} profileId={profile?._id} />}
       </div>
+      {profile?._id && <div className="mt-3 flex justify-end"><ImportUndoButton profileId={profile._id} artifactType="UserStory" onDone={() => qc.invalidateQueries({ queryKey: ["e2e-stories"] })} /></div>}
       {mode === "manual" && <div className="mt-4 space-y-4">
         <div className="rounded-xl border border-violet-200 bg-violet-50/40 p-4 dark:border-violet-900 dark:bg-violet-950/20">
           <p className="text-sm font-semibold">Nội dung cốt lõi</p><p className="mt-1 text-xs text-slate-500">Chỉ cần hoàn thành các trường này để lưu bản nháp. Những thông tin chi tiết có thể bổ sung sau.</p>
@@ -3264,12 +3305,21 @@ function AutomationStep({ profile, project, run }) {
     </Card>
   );
 }
+const runStatuses = {
+  NotStarted: { label: "Chưa bắt đầu", color: "border-amber-200 bg-amber-100 text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100" },
+  InProgress: { label: "Đang thực hiện", color: "border-blue-200 bg-blue-100 text-blue-950 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-100" },
+  Completed: { label: "Đã hoàn tất", color: "border-emerald-200 bg-emerald-100 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100" },
+  Aborted: { label: "Đã hủy", color: "border-rose-200 bg-rose-100 text-rose-950 dark:border-rose-800 dark:bg-rose-950 dark:text-rose-100" },
+};
+const planStatuses = { Draft: "Nháp", PendingApproval: "Chờ duyệt", Approved: "Đã duyệt", Rejected: "Từ chối" };
+
 function ExecutionStep({ project, profile, cases, plans, setActiveStep, requestedRun }) {
   const qc = useQueryClient();
   const [, setSearchParams] = useSearchParams();
   const openRun = (id) => setSearchParams((current) => {
     const next = new URLSearchParams(current);
-    next.set("run", id);
+    if (id) next.set("run", id);
+    else next.delete("run");
     return next;
   });
   const runs = useQuery({
@@ -3278,7 +3328,7 @@ function ExecutionStep({ project, profile, cases, plans, setActiveStep, requeste
     enabled: Boolean(project),
   });
   const [selected, setSelected] = useState("");
-  const approved = cases.filter((item) => item.status === "Approved");
+  const [openDialog, setDialog] = useState("");
   const caseIds = new Set(cases.map((item) => String(item._id)));
   const executionPlans = (plans.data || []).filter(
     (item) =>
@@ -3289,7 +3339,9 @@ function ExecutionStep({ project, profile, cases, plans, setActiveStep, requeste
       ),
   );
   const runtimeUrl = runtimeUrlForProfile(profile);
-  const openedRun = (runs.data || []).find((item) => String(item._id) === String(requestedRun));
+  const projectRuns = runs.data || [];
+  const approvedPlans = executionPlans.filter((item) => item.approvalStatus === "Approved");
+  const selectedPlan = approvedPlans.find((item) => item._id === selected);
   const approveExecution = useMutation({
     mutationFn: (id) =>
       executionApi.decidePlan(id, {
@@ -3318,95 +3370,147 @@ function ExecutionStep({ project, profile, cases, plans, setActiveStep, requeste
     mutationFn: () =>
       executionApi.createRun({
         testPlan: selected,
-        name: `E2E Run · ${new Date().toLocaleDateString("vi-VN")}`,
+        name: `${selectedPlan.name} · ${new Date().toLocaleDateString("vi-VN")}`,
         environment: runtimeUrl,
         status: "NotStarted",
       }),
     onSuccess: (run) => {
+      setDialog("");
+      setSelected("");
       toast.success("Đã tạo Test Run");
       qc.invalidateQueries({ queryKey: ["e2e-runs", project] });
       openRun(run._id);
     },
     onError: (error) => toast.error(error.message),
   });
+  const canCreate = Boolean(runtimeUrl && selectedPlan && !createRun.isPending);
+  if (requestedRun) {
+    return (
+      <div>
+        <Button type="button" variant="outline" className="border-indigo-300 bg-indigo-100 text-indigo-950 hover:bg-indigo-200 dark:border-indigo-700 dark:bg-indigo-950 dark:text-indigo-100" onClick={() => openRun("")}>
+          <ChevronLeft aria-hidden="true" className="h-4 w-4" /> Danh sách Test Run
+        </Button>
+        <TestRunExecutionPanel
+          key={requestedRun}
+          runId={requestedRun}
+          project={project}
+          profile={profile?._id}
+          onBindEnvironment={() => setActiveStep("runtime")}
+        />
+      </div>
+    );
+  }
+
   return (
-    <section className="py-2">
-      <SectionTitle
-        title="Kế hoạch & Đợt chạy"
-        description="Tạo đợt chạy từ Test Board và theo dõi kết quả Manual hoặc Automation."
-      />
-      {openedRun && (
-        <section className="mt-4 rounded-lg border border-violet-100 bg-white/90 px-5 py-4 shadow-sm dark:border-violet-900 dark:bg-slate-900">
-          <p className="text-xs font-bold uppercase tracking-wider text-violet-700 dark:text-violet-300">Test Run đang mở</p>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-lg font-bold text-slate-950 dark:text-white">{openedRun.name}</h3>
-              <p className="mt-1 text-sm font-medium text-slate-600 dark:text-slate-300">{openedRun.totalCases || 0} Test Case · {openedRun.environment || "Chưa khai báo môi trường"}</p>
-            </div>
-            <Badge tone={openedRun.status === "Completed" ? "green" : "amber"}>{openedRun.status || "NotStarted"}</Badge>
-          </div>
-          <p className="mt-2 text-xs text-slate-500">Run đã tồn tại; chọn Test Case bên dưới để thực thi.</p>
-        </section>
-      )}
-      {requestedRun && <TestRunExecutionPanel key={requestedRun} runId={requestedRun} project={project} profile={profile?._id} onBindEnvironment={() => setActiveStep("runtime")} />}
-      {!runtimeUrl && !requestedRun && (
-        <p className="mt-4 rounded-lg bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
-          Chọn môi trường Ready khi cần tạo Automation Run. Bạn có thể tạo Manual Run từ Test Board.
-        </p>
-      )}
-      <details className="mt-5 overflow-hidden rounded-xl border border-slate-300 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
-        <summary className="cursor-pointer bg-slate-100 px-5 py-4 text-sm font-bold text-slate-900 marker:text-violet-600 dark:bg-slate-800 dark:text-white">
-          Quản lý kế hoạch và Test Run · {executionPlans.length} kế hoạch · {(runs.data || []).length} đợt chạy
-        </summary>
-        <div className="border-t border-slate-200 p-5 dark:border-slate-700">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div><h3 className="text-base font-bold text-slate-950 dark:text-white">Chuẩn bị đợt chạy tiếp theo</h3><p className="mt-1 text-sm text-slate-500">Chọn kế hoạch đã duyệt hoặc mở Test Board để điều chỉnh phạm vi.</p></div>
-            <Button variant="outline" asChild><Link to={`/test-board?project=${project}`}>Mở Test Board</Link></Button>
-          </div>
-
-          <div className="mt-5 grid gap-6 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
-            <section>
-              <p className="text-sm font-bold text-slate-800 dark:text-slate-100">Kế hoạch thực thi</p>
-              <div className="mt-2 divide-y divide-slate-200 border-y border-slate-200 dark:divide-slate-700 dark:border-slate-700">
-                {executionPlans.map((item) => (
-                  <div key={item._id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
-                    <div className="min-w-0"><strong className="block truncate text-slate-900 dark:text-white">{item.name}</strong><Badge className="mt-1" tone={statusTone[item.approvalStatus] || "slate"}>{item.approvalStatus}</Badge></div>
-                    {item.origin === "Board" && item.approvalStatus === "Draft" && <Button size="sm" disabled={submitBoardPlan.isPending} onClick={() => submitBoardPlan.mutate(item)}>Gửi duyệt</Button>}
-                    {item.approvalStatus === "PendingApproval" && <Button size="sm" disabled={approveExecution.isPending} onClick={() => approveExecution.mutate(item._id)}>Duyệt kế hoạch</Button>}
-                  </div>
-                ))}
-                {!executionPlans.length && <p className="py-4 text-sm text-slate-500">Chưa có Execution Plan trong phạm vi này.</p>}
-              </div>
-            </section>
-
-            <section className="rounded-xl border border-violet-200 bg-violet-50 p-4 dark:border-violet-900 dark:bg-violet-950/20">
-              <p className="text-sm font-bold text-violet-950 dark:text-violet-100">Tạo Test Run mới</p>
-              <p className="mt-1 text-sm text-violet-700 dark:text-violet-300">Test Run sẽ lấy đúng phạm vi từ Execution Plan đã duyệt.</p>
-              {!approved.length && <p className="mt-3 text-sm font-medium text-amber-800 dark:text-amber-200">Chưa có Test Case được duyệt. <button type="button" className="underline" onClick={() => setActiveStep("testcase")}>Mở Test Case</button> để bổ sung.</p>}
-              <div className="mt-4 grid gap-3 md:grid-cols-[1fr_auto]">
-                <Select className="border-violet-200 bg-white" disabled={!executionPlans.some((item) => item.approvalStatus === "Approved")} value={selected} onChange={(e) => setSelected(e.target.value)}>
-                  <option value="">Chọn Execution Plan đã duyệt</option>
-                  {executionPlans.filter((item) => item.approvalStatus === "Approved").map((item) => <option key={item._id} value={item._id}>{item.name}</option>)}
-                </Select>
-                <Button disabled={!runtimeUrl || !selected || createRun.isPending} onClick={() => createRun.mutate()}>Tạo Test Run</Button>
-              </div>
-              {!runtimeUrl && <p className="mt-3 text-xs font-medium text-amber-800 dark:text-amber-200">Cần chọn môi trường Ready trước khi tạo Automation Run.</p>}
-            </section>
-          </div>
-
-          <section className="mt-6">
-            <div className="flex items-center justify-between gap-3"><p className="text-sm font-bold text-slate-800 dark:text-slate-100">Test Run hiện có</p><span className="text-xs font-semibold text-slate-500">{(runs.data || []).length} đợt chạy</span></div>
-            <div className="mt-2 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
-              <div className="hidden grid-cols-[minmax(0,1fr)_7rem_7rem_5rem_7rem] gap-3 bg-slate-100 px-4 py-2 text-xs font-bold uppercase tracking-wide text-slate-600 dark:bg-slate-800 dark:text-slate-300 md:grid"><span>Tên Test Run</span><span>Chế độ</span><span>Trạng thái</span><span>Test Case</span><span></span></div>
-              {(runs.data || []).filter((item) => executionPlans.some((plan) => String(plan._id) === String(item.testPlan?._id || item.testPlan))).map((item) => (
-                <div key={item._id} className="grid gap-2 border-t border-slate-200 px-4 py-3 text-sm first:border-t-0 dark:border-slate-700 md:grid-cols-[minmax(0,1fr)_7rem_7rem_5rem_7rem] md:items-center md:gap-3">
-                  <strong className="text-slate-950 dark:text-white">{item.name}</strong><span className="text-slate-600 dark:text-slate-300">{item.executionMode || "Manual"}</span><Badge tone={item.status === "Completed" ? "green" : "amber"}>{item.status}</Badge><span className="font-semibold">{item.totalCases}</span><Button size="sm" variant="outline" onClick={() => openRun(item._id)}>Mở Test Run</Button>
-                </div>
-              ))}
-            </div>
-          </section>
+    <section className="overflow-hidden rounded-2xl border border-indigo-200 bg-indigo-50/60 shadow-sm dark:border-indigo-900 dark:bg-slate-950">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-indigo-200 bg-indigo-100/75 p-4 dark:border-indigo-900 dark:bg-indigo-950 sm:px-6">
+        <div className="flex items-center gap-2.5">
+          <ListChecks aria-hidden="true" className="h-5 w-5 shrink-0 text-violet-700 dark:text-violet-300" />
+          <h2 className="text-lg font-bold text-indigo-950 dark:text-indigo-50">Danh sách Test Run</h2>
+          {runs.isSuccess && <Badge tone="purple" className="bg-indigo-200 text-indigo-950 dark:bg-indigo-800 dark:text-indigo-50">{projectRuns.length}</Badge>}
         </div>
-      </details>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" className="border-indigo-300 bg-indigo-100 text-indigo-900 hover:bg-indigo-200 dark:border-indigo-800 dark:bg-indigo-950 dark:text-indigo-100" onClick={() => setDialog("plans")}>Execution Plan</Button>
+          <Button type="button" onClick={() => setDialog("create")}>
+            <Plus aria-hidden="true" className="h-4 w-4" /> Tạo Test Run
+          </Button>
+        </div>
+      </header>
+      {projectRuns.length > 0 && <dl aria-label="Tổng hợp trạng thái Test Run" className="grid grid-cols-2 gap-2 border-b border-indigo-200 p-4 dark:border-indigo-900 sm:grid-cols-4 sm:px-6">
+        {Object.entries(runStatuses).map(([status, { label, color }]) => <div key={status} className={`flex flex-col gap-1 rounded-xl border px-3 py-2.5 ${color}`}>
+          <dt className="text-xs font-semibold sm:text-sm">{label}</dt>
+          <dd className="text-xl font-bold tabular-nums">{projectRuns.filter((run) => (run.status || "NotStarted") === status).length}</dd>
+        </div>)}
+      </dl>}
+      <ul className="divide-y divide-indigo-100 dark:divide-indigo-900/70">
+        {projectRuns.map((item) => {
+          const mode = item.executionMode || "Manual";
+          const automation = mode === "Automation";
+          const ModeIcon = automation ? Bot : ClipboardCheck;
+          const status = runStatuses[item.status || "NotStarted"];
+          return <li key={item._id} className="flex flex-wrap items-center gap-x-4 gap-y-2 bg-slate-50 px-4 py-3.5 even:bg-indigo-50/75 hover:bg-indigo-100/70 dark:bg-slate-900 dark:even:bg-indigo-950/45 dark:hover:bg-indigo-950 sm:px-6">
+            <div className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${automation ? "bg-violet-200 text-violet-950 dark:bg-violet-900 dark:text-violet-100" : "bg-sky-200 text-sky-950 dark:bg-sky-900 dark:text-sky-100"}`}>
+              <ModeIcon aria-hidden="true" className="h-4 w-4" />
+            </div>
+            <div className="min-w-0 flex-1 basis-44">
+              <p className="break-words font-bold text-indigo-950 dark:text-indigo-50">{item.name}</p>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-slate-700 dark:text-slate-300">
+                <Badge className={automation ? "bg-violet-100 text-violet-950 dark:bg-violet-900 dark:text-violet-100" : "bg-sky-100 text-sky-950 dark:bg-sky-900 dark:text-sky-100"}>{mode}</Badge>
+                <span className="font-semibold tabular-nums">{item.totalCases ?? 0} Test Case</span>
+                {item.environment && <span className="flex min-w-0 items-center gap-1.5 break-all"><Server aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-300" />{item.environment}</span>}
+              </div>
+            </div>
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+              <Badge className={`border px-3 text-xs ${status?.color || "border-slate-300 bg-slate-100 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"}`}>{status?.label || item.status}</Badge>
+              <Button type="button" variant="outline" className="border-indigo-300 bg-indigo-100 text-indigo-950 hover:bg-indigo-200 dark:border-indigo-700 dark:bg-indigo-950 dark:text-indigo-100" aria-label={`Mở Test Run ${item.name}`} onClick={() => openRun(item._id)}>
+                Mở Test Run <ArrowRight aria-hidden="true" className="h-4 w-4" />
+              </Button>
+            </div>
+          </li>;
+        })}
+      </ul>
+      {!projectRuns.length && (
+        <div className="bg-indigo-50/75 px-6 py-10 text-center text-sm text-indigo-950 dark:bg-indigo-950/40 dark:text-indigo-100">
+          <p role="status">{runs.isPending ? "Đang tải Test Run…" : runs.isError ? "Không tải được Test Run." : "Dự án này chưa có Test Run."}</p>
+          {runs.isError && <Button type="button" variant="outline" className="mt-3" onClick={() => runs.refetch()}>Thử lại</Button>}
+        </div>
+      )}
+
+      <Dialog open={openDialog === "create"} onOpenChange={(open) => { if (!open && !createRun.isPending) setDialog(""); }} title="Tạo Test Run"
+        className="border-indigo-200 bg-indigo-50 dark:border-indigo-800 dark:bg-slate-950"
+        headerClassName="text-indigo-950 dark:text-indigo-100">
+        {approvedPlans.length ? (
+          <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (canCreate) createRun.mutate(); }}>
+            <Field label="Execution Plan đã duyệt" className="rounded-xl border border-indigo-200 bg-indigo-100/70 p-3 dark:border-indigo-800 dark:bg-indigo-950">
+              <Select required className="border-indigo-300 bg-indigo-100 font-semibold text-indigo-950 [&>option]:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-900 dark:text-indigo-100 dark:[&>option]:bg-indigo-900" value={selectedPlan?._id || ""} onChange={(event) => setSelected(event.target.value)}>
+                <option value="">Chọn kế hoạch</option>
+                {approvedPlans.map((item) => <option key={item._id} value={item._id}>{item.name} · {item.testCases.length} Test Case</option>)}
+              </Select>
+            </Field>
+            {runtimeUrl ? <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-100">
+              <p className="flex items-center gap-2 font-semibold"><Server aria-hidden="true" className="h-4 w-4" />Môi trường chạy</p>
+              <p className="mt-1 break-all">{runtimeUrl}</p>
+            </div> : (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                <span>Chưa chọn môi trường chạy</span>
+                <Button type="button" size="sm" variant="outline" onClick={() => setActiveStep("runtime")}>Chọn môi trường</Button>
+              </div>
+            )}
+            <div className="flex justify-end">
+              <Button type="submit" disabled={!canCreate}>{createRun.isPending ? "Đang tạo…" : "Tạo Test Run"}</Button>
+            </div>
+          </form>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-slate-600 dark:text-slate-300">{plans.isPending ? "Đang tải kế hoạch…" : plans.isError ? "Không tải được kế hoạch." : "Chưa có Execution Plan đã duyệt."}</p>
+            <Button type="button" variant="outline" onClick={() => setDialog("plans")}>Xem Execution Plan</Button>
+          </div>
+        )}
+      </Dialog>
+
+      <Dialog open={openDialog === "plans"} onOpenChange={(open) => { if (!open) setDialog(""); }} title="Execution Plan"
+        className="border-indigo-200 bg-indigo-50 dark:border-indigo-800 dark:bg-slate-950"
+        headerClassName="text-indigo-950 dark:text-indigo-100">
+        <ul className="space-y-2">
+          {executionPlans.map((item) => (
+            <li key={item._id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-100/60 p-3 dark:border-indigo-800 dark:bg-indigo-950">
+              <div>
+                <p className="text-sm font-semibold">{item.name}</p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{item.testCases.length} Test Case</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={statusTone[item.approvalStatus] || "slate"}>{planStatuses[item.approvalStatus] || item.approvalStatus}</Badge>
+                {item.origin === "Board" && item.approvalStatus === "Draft" && <Button type="button" size="sm" disabled={submitBoardPlan.isPending} onClick={() => submitBoardPlan.mutate(item)}>Gửi duyệt</Button>}
+                {item.approvalStatus === "PendingApproval" && <Button type="button" size="sm" disabled={approveExecution.isPending} onClick={() => approveExecution.mutate(item._id)}>Duyệt kế hoạch</Button>}
+              </div>
+            </li>
+          ))}
+        </ul>
+        {!executionPlans.length && <p role="status" className="text-sm text-slate-600 dark:text-slate-300">{plans.isPending ? "Đang tải kế hoạch…" : plans.isError ? "Không tải được kế hoạch." : "Chưa có Execution Plan trong phạm vi này."}</p>}
+        <div className="mt-4 flex justify-end">
+          <Button variant="outline" asChild><Link to={`/board?project=${project}`}>Mở Test Board <ArrowRight aria-hidden="true" className="h-4 w-4" /></Link></Button>
+        </div>
+      </Dialog>
     </section>
   );
 }

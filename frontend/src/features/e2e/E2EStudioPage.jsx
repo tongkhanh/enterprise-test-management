@@ -181,13 +181,14 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
   });
   const requestedEnvironment = search.get("environment") || "";
   const requestedRun = search.get("run") || "";
+  const isExecutionWorkspace = location.pathname === "/test-execution";
   const requestedGitIntegration = search.get("integration") || "";
   const requestedRepository = search.get("repository") || "";
   const requestedProfileName = search.get("profileName") || "";
   const requestedRef = search.get("ref") || "";
   const requestedPaths = search.get("paths") || "";
   const activeProject =
-    project || search.get("project") || projects.data?.[0]?._id || "";
+    (isExecutionWorkspace ? search.get("project") : project || search.get("project")) || projects.data?.[0]?._id || "";
   const activeProjectRecord = (projects.data || []).find(
     (item) => String(item._id) === String(activeProject),
   );
@@ -247,10 +248,12 @@ export default function E2EStudioPage({ defaultStep = "requirement" }) {
       ensureTestScope.mutate();
     }
   }, [activeProject, profiles.isSuccess, profiles.data, ensureTestScope.isPending]);
-  const currentProfile =
-    selectedProfile === null
-      ? (profiles.data || [])[0]
-      : (profiles.data || []).find((item) => item._id === selectedProfile);
+  const projectProfiles = profiles.data || [];
+  const currentProfile = isExecutionWorkspace
+    ? projectProfiles.find((item) => item._id === search.get("profile")) || projectProfiles[0]
+    : selectedProfile === null
+      ? projectProfiles[0]
+      : projectProfiles.find((item) => item._id === selectedProfile);
   const requestedStep = search.get("step");
   const savedStep = currentProfile?.workflow?.lastStep;
   const activeStep = requestedRun && !workflowStepIds.has(requestedStep)

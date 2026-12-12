@@ -93,6 +93,55 @@ export default function WorkspaceManagementPage() {
       <Card ref={membersRef} className="overflow-hidden p-0"><div className="border-b border-slate-100 p-5 dark:border-slate-800"><SectionTitle title="Thành viên Workspace" description={canChangeMemberRole ? 'Owner có thể đổi vai trò thành viên; thay đổi áp dụng cho các Project thuộc Workspace.' : 'Vai trò do Workspace Owner quản lý và áp dụng cho các Project thuộc Workspace.'} /></div>{membersQuery.isLoading ? <div className="space-y-2 p-5">{[1, 2, 3].map((item) => <Skeleton key={item} className="h-14" />)}</div> : <div className="divide-y divide-slate-100 dark:divide-slate-800">{membersQuery.data?.map((membership) => { const isOwner = membership.role === 'Owner'; return <div key={membership._id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center"><Avatar user={membership.user} className="h-9 w-9" /><div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold">{membership.user?.fullName}</p><p className="truncate text-[10px] text-slate-400">{membership.user?.email}</p></div>{canChangeMemberRole && !isOwner ? <Select aria-label={`Vai trò của ${membership.user?.fullName || membership.user?.email || 'thành viên'}`} className="sm:w-40" value={membership.role} disabled={changeRole.isPending} onChange={(event) => changeRole.mutate({ membership: membership._id, role: event.target.value })}>{['Business_Owner', 'QA'].map((role) => <option key={role} value={role}>{roleLabel(role)}</option>)}</Select> : <Badge tone={isOwner ? 'purple' : 'slate'}>{roleLabel(membership.role)}</Badge>}{canManage && !isOwner && <Button variant="ghost" size="sm" aria-label="Xóa thành viên" disabled={removeMember.isPending} onClick={() => removeMember.mutate(membership._id)}><UserMinus className="h-4 w-4 text-rose-500" /></Button>}</div>})}</div>}</Card>
       {canManage && <Card className="p-5"><SectionTitle title="Lời mời gần đây" description="Theo dõi các lời mời được gửi từ Workspace." />{invitationsQuery.isLoading ? <Skeleton className="mt-4 h-20" /> : invitationsQuery.data?.length ? <div className="mt-4 space-y-2">{invitationsQuery.data.slice(0, 5).map((item) => <div key={item._id} className="flex items-center justify-between rounded-lg bg-slate-50 p-3 text-xs dark:bg-slate-900"><div><p className="font-medium">{item.email}</p><p className="mt-0.5 text-[10px] text-slate-400">{roleLabel(item.role)}</p></div><Badge tone={item.status === 'Accepted' ? 'green' : item.status === 'Pending' ? 'amber' : 'slate'}>{item.status}</Badge></div>)}</div> : <p className="mt-4 text-xs text-slate-400">Chưa có lời mời nào.</p>}</Card>}
     </>}
-    <Dialog open={createOpen} onOpenChange={setCreateOpen} title="Tạo Workspace mới" description="Workspace là ranh giới dữ liệu, thành viên, Team và Project độc lập."><form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (!newWorkspace.name.trim() || !newWorkspace.slug.trim()) return toast.error('Tên và slug Workspace là bắt buộc.'); createWorkspace.mutate() }}><Field label="Tên Workspace"><Input required value={newWorkspace.name} onChange={(event) => { const name = event.target.value; setNewWorkspace((current) => ({ ...current, name, slug: current.slug || toSlug(name) })) }} placeholder="QA Engineering" /></Field><Field label="Slug"><Input required value={newWorkspace.slug} onChange={(event) => setNewWorkspace({ ...newWorkspace, slug: toSlug(event.target.value) })} placeholder="qa-engineering" /></Field><Field label="Mô tả"><Textarea rows={3} value={newWorkspace.description} onChange={(event) => setNewWorkspace({ ...newWorkspace, description: event.target.value })} placeholder="Mục tiêu và phạm vi Workspace…" /></Field><div className="flex justify-end gap-2 border-t pt-4 dark:border-slate-800"><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Hủy</Button><Button disabled={createWorkspace.isPending}>{createWorkspace.isPending && <Loader2 className="h-4 w-4 animate-spin" />}Tạo Workspace</Button></div></form></Dialog>
+    <Dialog
+      open={createOpen}
+      onOpenChange={setCreateOpen}
+      title={<span className="flex flex-col items-start gap-3">
+        <span className="grid h-11 w-11 place-items-center rounded-xl border border-indigo-300/40 bg-white/10 text-indigo-100">
+          <Building2 aria-hidden="true" className="h-5 w-5" />
+        </span>
+        <span className="text-2xl font-bold tracking-tight sm:text-3xl">Tạo Workspace mới</span>
+      </span>}
+      description="Tạo không gian riêng để quản lý thành viên, Team và Project."
+      className="max-w-[720px] rounded-2xl border-indigo-200 bg-slate-50 p-0 dark:border-indigo-900 dark:bg-slate-950"
+      headerClassName="bg-gradient-to-br from-slate-950 via-indigo-950 to-violet-800 px-5 py-6 pr-14 text-white sm:px-7 sm:pr-16"
+      descriptionClassName="mt-2 max-w-md leading-relaxed text-indigo-100 dark:text-indigo-100"
+      closeClassName="text-indigo-100 hover:bg-white/15 hover:text-white"
+      bodyClassName="mt-0"
+    >
+      <form onSubmit={(event) => {
+        event.preventDefault()
+        if (!newWorkspace.name.trim() || !newWorkspace.slug.trim()) return toast.error('Tên và slug Workspace là bắt buộc.')
+        createWorkspace.mutate()
+      }}>
+        <div className="space-y-4 p-5 sm:p-7">
+          <div className="grid gap-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4 sm:grid-cols-2 dark:border-indigo-900 dark:bg-indigo-950/55">
+            <label className="min-w-0">
+              <span className="mb-1.5 block text-sm font-semibold text-indigo-950 dark:text-indigo-100">Tên Workspace <span aria-hidden="true" className="text-rose-600 dark:text-rose-400">*</span></span>
+              <Input required value={newWorkspace.name} onChange={(event) => {
+                const name = event.target.value
+                setNewWorkspace((current) => ({ ...current, name, slug: current.slug || toSlug(name) }))
+              }} placeholder="QA Engineering" />
+            </label>
+            <div className="min-w-0">
+              <label htmlFor="create-workspace-slug" className="mb-1.5 block text-sm font-semibold text-indigo-950 dark:text-indigo-100">Mã Workspace (slug) <span aria-hidden="true" className="text-rose-600 dark:text-rose-400">*</span></label>
+              <Input id="create-workspace-slug" required aria-describedby="create-workspace-slug-help" className="font-mono" value={newWorkspace.slug} onChange={(event) => setNewWorkspace({ ...newWorkspace, slug: toSlug(event.target.value) })} placeholder="qa-engineering" />
+              <span id="create-workspace-slug-help" className="mt-2 block text-xs leading-relaxed text-indigo-800 dark:text-indigo-200">Hệ thống gợi ý mã từ tên. Bạn có thể sửa mã trước khi tạo.</span>
+            </div>
+          </div>
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-semibold text-slate-800 dark:text-slate-100">Mô tả <span className="ml-1 font-normal text-slate-500 dark:text-slate-400">· Tùy chọn</span></span>
+            <Textarea rows={3} className="min-h-24" value={newWorkspace.description} onChange={(event) => setNewWorkspace({ ...newWorkspace, description: event.target.value })} placeholder="Ví dụ: quản lý kiểm thử và báo cáo cho dự án FoodRush." />
+          </label>
+        </div>
+        <div className="flex flex-wrap justify-end gap-2 border-t border-indigo-100 bg-indigo-50/70 px-5 py-4 sm:px-7 dark:border-indigo-900 dark:bg-indigo-950/45">
+          <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Hủy</Button>
+          <Button type="submit" disabled={createWorkspace.isPending}>
+            {createWorkspace.isPending ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : <Building2 aria-hidden="true" className="h-4 w-4" />}
+            {createWorkspace.isPending ? 'Đang tạo Workspace…' : 'Tạo Workspace'}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   </div>
 }

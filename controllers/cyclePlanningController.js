@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { TestPlan, TestCase, BoardItem, Sprint, TestSuite, TestEnvironment, AutomationScript, ProjectMembership, SystemProfile, TestExecution } = require('../models');
+const { TestPlan, TestCase, BoardItem, Sprint, TestSuite, TestEnvironment, AutomationScript, ProjectMembership, ProjectActivity, SystemProfile, TestExecution } = require('../models');
 const { AppError, assertObjectId, send } = require('../utils/http');
 const { assertProjectAccess } = require('../services/projectAccessService');
 const { recordProjectActivity } = require('../services/projectActivityService');
@@ -7,6 +7,70 @@ const ai = require('../services/aiService');
 const planning = require('../services/cyclePlanningService');
 const { entriesOf } = require('../services/suiteHandoffService');
 const { deriveExecutionReadiness, scriptFitsEnvironment } = require('../services/executionModeService');
+const CyclePlanningProposal = require('../models/workspace-agile/CyclePlanningProposal');
+
+async function saveProposal({ project, plan, user, mode, items, result, groups }) {
+  const byId = new Map(items.map((item) => [String(item._id), item]));
+  const snapshotRow = (row) => {
+    const item = byId.get(String(row.boardItemId));
+    return {
+      boardItemId: row.boardItemId, caseCode: item?.testCase?.testCaseId, title: item?.testCase?.title,
+      suiteName: item?.suiteHandoff?.name || item?.testCase?.testSuite?.name,
+      reason: row.reason, estimateMinutes: row.estimateMinutes,
+      assigneeName: row.assigneeName, environmentName: row.environmentName,
+    };
+  };
+  const saved = await CyclePlanningProposal.create({
+    project, testPlan: plan._id, planName: plan.name, createdBy: user._id, mode,
+    generatedBy: result.generatedBy, note: result.note, assumptions: result.assumptions,
+    cycleCount: groups.length, assignedCount: groups.reduce((total, group) => total + group.assignments.length, 0),
+    cycles: groups.map(({ name, startDate, endDate, capacityMinutes, maxCases, goal, assignments }) => ({
+      name, startDate, endDate, capacityMinutes, maxCases, goal, assignments: assignments.map(snapshotRow),
+    })),
+    unassigned: (result.unassigned || []).map(snapshotRow),
+  });
+  return saved._id;
+}
+
+const listProposals = async (req, res) => {
+  const { project, before } = req.query;
+  await assertProjectAccess(req.user, project);
+  if (before) assertObjectId(before, 'Lịch sử đề xuất');
+  const rows = await CyclePlanningProposal.find({ project, ...(before && { _id: { $lt: before } }) })
+    .select('planName createdBy mode generatedBy cycleCount assignedCount createdAt')
+    .populate('createdBy', 'fullName').sort({ _id: -1 }).limit(21).lean();
+  const proposals = rows.slice(0, 20);
+  send(res, { proposals, nextBefore: rows.length > 20 ? proposals.at(-1)._id : null });
+};
+
+const getProposal = async (req, res) => {
+  const { project } = req.query;
+  await assertProjectAccess(req.user, project);
+  assertObjectId(req.params.id, 'Đề xuất');
+  const item = await CyclePlanningProposal.findOne({ _id: req.params.id, project }).populate('createdBy', 'fullName').lean();
+  if (!item) throw new AppError('Không tìm thấy đề xuất trong Project này.', 404);
+  send(res, item);
+};
+
+const listAppliedHistory = async (req, res) => {
+  const { project, before } = req.query;
+  await assertProjectAccess(req.user, project);
+  if (before) assertObjectId(before, 'Lịch sử áp dụng');
+  const rows = await ProjectActivity.find({
+    project,
+    entityType: 'Cycle',
+    action: { $in: ['CREATED', 'UPDATED'] },
+    title: /^(?:Áp dụng roadmap cho |Đã lập kế hoạch \d+ Test Case từ Test Plan vào Cycle$)/,
+    ...(before && { _id: { $lt: before } }),
+  }).select('entityId title actor createdAt').populate('actor', 'fullName').sort({ _id: -1 }).limit(21).lean();
+  const page = rows.slice(0, 20);
+  const cycles = await Sprint.find({
+    project, _id: { $in: page.map((item) => item.entityId) }, status: { $ne: 'Cancelled' },
+  }).select('name').lean();
+  const byId = new Map(cycles.map((cycle) => [String(cycle._id), cycle]));
+  const activities = page.map(({ entityId, ...item }) => ({ ...item, cycle: byId.get(String(entityId)) || null }));
+  send(res, { activities, nextBefore: rows.length > 20 ? page.at(-1)._id : null });
+};
 
 const populate = [{ path: 'testCase', select: 'testCaseId title priority status estimatedTime preconditions type executionProfile automationCandidate updatedAt userStory e2e testSuite primaryTestBasis', populate: { path: 'testSuite', select: 'name' } }, { path: 'cycle', select: 'name status startDate endDate' }, { path: 'assignee', select: 'fullName email' }];
 async function source(project, planId, session = null, options = {}) {
@@ -176,7 +240,11 @@ const suggest = async (req, res) => {
   } else if (!candidates.length) note = 'Không còn Test Case đã duyệt chưa được xếp Cycle trong phạm vi Test Plan.';
   const result = planning.choose(items, occupied, budget, ranked, strategy);
   const recommendations = context.decorate(strategy ? result.recommendations : result, ranked);
-  send(res, { recommendations, unassigned: result.unassigned, generatedBy, note, timeline, occupied, ...budget, estimatedMinutes: recommendations.reduce((sum, row) => sum + row.estimateMinutes, 0) });
+  const proposal = { recommendations, unassigned: result.unassigned, generatedBy, note, timeline, occupied, ...budget, estimatedMinutes: recommendations.reduce((sum, row) => sum + row.estimateMinutes, 0) };
+  const proposalId = await saveProposal({ project, plan, user: req.user, mode: 'single', items, result: proposal, groups: [{
+    name: cycle.name, startDate: cycle.startDate, endDate: cycle.endDate, goal: cycle.goal, ...budget, assignments: recommendations,
+  }] });
+  send(res, { ...proposal, proposalId });
 };
 const apply = async (req, res) => {
   const { project, testPlanId, cycleId, boardItemIds } = req.body;
@@ -236,8 +304,23 @@ const suggestRoadmap = async (req, res) => {
     }
   }
   const roadmap = planning.buildRoadmap(items, { ...options, ...scope, existingCycles, suiteStrategy: req.body.suiteStrategy }, ranked);
-  roadmap.cycles = roadmap.cycles.map((group) => ({ ...group, assignments: context.decorate(group.assignments, ranked) }));
-  send(res, { ...roadmap, generatedBy, note, assumptions: req._planningAssumptions || ['Chưa có dữ liệu dependency, kỹ năng thành viên và lịch sử flaky trong lần lập kế hoạch này.'] });
+  const day = 24 * 60 * 60 * 1000;
+  const requestedStart = typeof req.body.startOn === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.startOn) ? Date.parse(req.body.startOn) : NaN;
+  const today = Date.parse(new Date().toISOString().slice(0, 10));
+  const groups = roadmap.cycles.filter((group) => group.existingCycleId || group.assignments.length || Number(req.body.cycleCount) > 0);
+  let first = Math.max(Number.isFinite(requestedStart) ? requestedStart : today,
+    ...groups.filter((group) => group.existingCycleId).map((group) => Date.parse(group.endDate.toISOString().slice(0, 10)) + day));
+  const date = (ms) => new Date(ms).toISOString().slice(0, 10);
+  roadmap.cycles = groups.map((group) => {
+    const assignments = context.decorate(group.assignments, ranked);
+    if (group.existingCycleId) return { ...group, assignments };
+    const dates = { startDate: date(first), endDate: date(first + 6 * day) };
+    first += 7 * day;
+    return { ...group, ...dates, assignments };
+  });
+  const proposal = { ...roadmap, generatedBy, note, assumptions: req._planningAssumptions || ['Chưa có dữ liệu dependency, kỹ năng thành viên và lịch sử flaky trong lần lập kế hoạch này.'] };
+  const proposalId = await saveProposal({ project, plan, user: req.user, mode: 'roadmap', items, result: proposal, groups: proposal.cycles });
+  send(res, { ...proposal, proposalId });
 };
 
 const applyRoadmap = async (req, res) => {
@@ -319,4 +402,4 @@ const applyRoadmap = async (req, res) => {
   send(res, { cycles: created, assignedCount: allIds.length, updatedCount, createdCount }, createdCount ? 201 : 200);
 };
 
-module.exports = { list, suggest, apply, suggestRoadmap, applyRoadmap };
+module.exports = { list, listProposals, getProposal, listAppliedHistory, suggest, apply, suggestRoadmap, applyRoadmap };

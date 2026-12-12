@@ -34,6 +34,61 @@ test('isolated API: RBAC, dataset encryption/masking, schedules, signed webhook,
       tokens[String(user._id)] = jwt.sign({ id: user._id, sessionId: session._id }, process.env.JWT_SECRET);
     }
     const request = (route, user, method = 'GET', body) => fetch(base + '/api/v1' + route, { method, headers: { Authorization: `Bearer ${tokens[String(user._id)]}`, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    await t.test('Applied Cycle history reads Project Activity before any draft is saved', async () => {
+      const cycle = await insert(m.Sprint, {
+        project: project._id, name: 'Current Cycle name', startDate: '2026-12-10', endDate: '2026-12-17', createdBy: owner._id,
+      });
+      const activity = { project: project._id, actor: owner._id, entityType: 'Cycle', action: 'UPDATED', entityId: cycle._id };
+      const roadmap = await insert(m.ProjectActivity, { ...activity, action: 'CREATED', title: 'Áp dụng roadmap cho Old Cycle name · 3 Test Case' });
+      const single = await insert(m.ProjectActivity, { ...activity, title: 'Đã lập kế hoạch 2 Test Case từ Test Plan vào Cycle' });
+      await insert(m.ProjectActivity, { ...activity, title: 'Edited Cycle name' });
+      const unavailable = await insert(m.ProjectActivity, {
+        ...activity, entityId: new mongoose.Types.ObjectId(), title: 'Áp dụng roadmap cho Deleted Cycle · 1 Test Case',
+      });
+      const url = `/cycle-planning/applied-history?project=${project._id}`;
+      const response = await request(url, owner);
+      assert.equal(response.status, 200);
+      const { activities, nextBefore } = (await response.json()).data;
+      assert.deepEqual(activities.map((item) => item._id), [unavailable.id, single.id, roadmap.id]);
+      assert.equal(activities[0].cycle, null);
+      assert.equal(activities[2].title, roadmap.title);
+      assert.deepEqual(activities[2].cycle, { _id: cycle.id, name: cycle.name });
+      assert.equal(nextBefore, null);
+      const older = await request(`${url}&before=${single.id}`, owner);
+      assert.deepEqual((await older.json()).data.activities.map((item) => item._id), [roadmap.id]);
+      assert.equal((await request(url, outsider)).status, 403);
+    });
+    await t.test('Cycle proposal history keeps the original draft and enforces Project access', async (history) => {
+      history.mock.method(require('../../services/aiService'), 'isAiConfigured', () => false);
+      const Proposal = require('../../models/workspace-agile/CyclePlanningProposal');
+      const suite = await insert(m.TestSuite, { name: 'Regression suite', project: project._id, createdBy: owner._id });
+      const testCase = await insert(m.TestCase, { title: 'Original case title', testSuite: suite._id, status: 'Approved', estimatedTime: 15, createdBy: owner._id });
+      const boardItem = await insert(m.BoardItem, { project: project._id, testCase: testCase._id, createdBy: owner._id });
+      const plan = await insert(m.TestPlan, { name: 'Approved source plan', project: project._id, kind: 'TestPlan', approvalStatus: 'Approved', testCases: [testCase._id], createdBy: owner._id });
+      const query = `?project=${project._id}`;
+      const suggestion = await request('/cycle-planning/roadmap/suggest', owner, 'POST', {
+        project: String(project._id), testPlanId: String(plan._id),
+        capacityMinutes: 60, cycleCount: 1, cycleCountMode: 'new', startOn: '2026-12-10',
+      });
+      const result = await suggestion.json();
+      assert.equal(suggestion.status, 200, JSON.stringify(result));
+      const { proposalId } = result.data;
+      owned.push([Proposal, proposalId]);
+      assert.equal(result.data.cycles[0].startDate, '2026-12-10');
+      assert.equal((await m.BoardItem.findById(boardItem._id)).status, 'Backlog');
+      await m.TestCase.updateOne({ _id: testCase._id }, { title: 'Renamed later' });
+      const list = await request('/cycle-planning/proposals' + query, owner);
+      assert.equal(list.status, 200);
+      const listing = (await list.json()).data.proposals.find((item) => item._id === proposalId);
+      assert.equal(listing.generatedBy, 'PriorityRules');
+      assert.equal(listing.assignedCount, 1);
+      assert.equal(listing.cycles, undefined);
+      const detailUrl = `/cycle-planning/proposals/${proposalId}${query}`;
+      assert.equal((await request(detailUrl, outsider)).status, 403);
+      const detail = (await (await request(detailUrl, owner)).json()).data;
+      assert.equal(detail.cycles[0].assignments[0].title, 'Original case title');
+      assert.equal(detail.cycles[0].assignments[0].suiteName, 'Regression suite');
+    });
     const payload = { project: String(project._id), name: 'data', format: 'json', content: '[{"email":"qa@example.com","password":"secret-test"}]' };
     assert.equal((await request('/automation-datasets', outsider, 'POST', payload)).status, 403);
     const created = await request('/automation-datasets', owner, 'POST', payload); assert.equal(created.status, 201);

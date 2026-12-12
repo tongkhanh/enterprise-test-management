@@ -27,11 +27,12 @@ async function createRuntime({ token, targetUrl, recording = false, launch = () 
   }
   const viewers = new Set(); const pages = new Map(); const heldKeys = new Set();
   let current; let cdp; let nextId = 0; let dialog; let ended = false;
+  let recordingMode = 'recording';
   let latestFrame; let lastFrameAt = 0;
   const navigation = new WeakMap();
   let lastActivity = Date.now(); const createdAt = Date.now(); let inputQueue = Promise.resolve(); let queuedInputs = 0;
   const broadcast = (type, data) => viewers.forEach((res) => writeEvent(res, type, data));
-  const metadata = () => ({ url: current?.url() || '', navigation: navigation.get(current) || 'loading', tabs: [...pages].map(([id, page]) => ({ id, url: page.url(), active: page === current })), width: WIDTH, height: HEIGHT, lastActivity, idleMs });
+  const metadata = () => ({ url: current?.url() || '', navigation: navigation.get(current) || 'loading', tabs: [...pages].map(([id, page]) => ({ id, url: page.url(), active: page === current })), width: WIDTH, height: HEIGHT, lastActivity, idleMs, ...(recording ? { recordingMode } : {}) });
   const sendMetadata = () => broadcast('state', metadata());
   let previewStamp;
   let previewCode = '';
@@ -40,6 +41,11 @@ async function createRuntime({ token, targetUrl, recording = false, launch = () 
     if (!viewers.size || readingPreview || stoppedRecording) return;
     readingPreview = true;
     try {
+      if (recordingMode !== 'recording' && current && !current.isClosed()) {
+        const selectedMode = recordingMode;
+        const mode = await current.evaluate(async () => (await window.__pw_recorderState())?.mode).catch(() => null);
+        if (mode === 'recording' && recordingMode === selectedMode) { recordingMode = mode; sendMetadata(); }
+      }
       const stat = await fs.stat(recordingPath);
       const stamp = `${stat.mtimeMs}:${stat.size}`;
       if (stamp === previewStamp) return;
@@ -147,6 +153,11 @@ async function createRuntime({ token, targetUrl, recording = false, launch = () 
       case 'reload': navigate(active, () => active.reload({ waitUntil: 'domcontentloaded', timeout: 30000 })); break;
       case 'tab': if (!pages.has(event.id)) throw new Error('Tab đã đóng.'); await choose(pages.get(event.id)); break;
       case 'dialog': if (dialog) { const value = dialog; dialog = null; await (event.accept ? value.accept(event.text) : value.dismiss()); } break;
+      case 'recording-mode':
+        await active.evaluate(mode => window.__pw_recorderSetMode(mode), event.mode);
+        recordingMode = event.mode;
+        sendMetadata();
+        break;
     }
   }
   const authorized = (req) => {
@@ -196,7 +207,7 @@ async function createRuntime({ token, targetUrl, recording = false, launch = () 
       if (req.method === 'POST' && req.url === '/input') {
         if (stoppedRecording) { res.writeHead(409); return res.end(); }
         let raw = ''; for await (const chunk of req) { raw += chunk; if (raw.length > 200000) throw new Error('Gói thao tác quá lớn.'); }
-        const events = validateInput(JSON.parse(raw).events);
+        const events = validateInput(JSON.parse(raw).events, { recording });
         if (queuedInputs >= 8) { res.writeHead(429); return res.end(); }
         queuedInputs++; lastActivity = Date.now();
         const job = inputQueue.catch(() => {}).then(async () => { for (const event of events) await apply(event); }); inputQueue = job;

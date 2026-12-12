@@ -111,7 +111,7 @@ function validateExecutableCode(code) {
   code = businessSource(String(code || ''));
   const issues = [];
   if (/\bTODO\b/i.test(code)) issues.push({ level: 'error', code: 'TODO_INCOMPLETE', message: 'Script còn bước TODO cần hoàn thiện.' });
-  if (!/\bexpect\s*\(|\bassert\.|\.should\s*\(|Element Should|Location Should|Should Be Equal As Integers/.test(code)) issues.push({ level: 'error', code: 'ASSERTION_MISSING', message: 'Script thiếu assertion kiểm tra kết quả nghiệp vụ.' });
+  if (!/\bexpect\s*\(|\bassert\.|\.should\s*\(|Element Should|Location Should|Should Be Equal As Integers/.test(code)) issues.push({ level: 'warning', code: 'ASSERTION_MISSING', message: 'Nên thêm kiểm tra kết quả nghiệp vụ theo Test Case.' });
   return issues;
 }
 
@@ -124,7 +124,7 @@ function scenarioNeedsInteraction(testCase) {
     /(?:\b(?:click|fill|submit|press|toggle|type|select)\b|bấm|nhấn|nhập|chọn|tích|gửi biểu mẫu)/iu.test(step.action || ''));
 }
 
-function validateScenarioCode({ code, engine, testCase, preparation }) {
+function validateScenarioCode({ code, engine, testCase, preparation, coverageLevel = 'error' }) {
   const source = businessSource(String(code || ''));
   if (preparation?.role && preparation.role !== 'guest' && engine !== 'Playwright' && !usesNativeLogin(String(code || ''))) {
     return [{ level: 'error', code: 'LOGIN_MISSING', message: 'Sinh lại revision để thêm đăng nhập Environment cho engine này.' }];
@@ -132,23 +132,13 @@ function validateScenarioCode({ code, engine, testCase, preparation }) {
   if (!preparation && matchesFoodRushDashboard(testCase)) {
     const check = /revenue/i.test(testCase.title) ? 'inspectRevenue' : 'inspectRanking';
     if (usesFoodRushAdminSession(source) && source.includes(`function ${check}(`)) return [];
-    return [{ level: 'error', code: 'SCENARIO_NOT_COVERED', message: 'Hãy sinh revision mới để kiểm tra kết quả nghiệp vụ trên dashboard trong phiên Admin.' }];
+    return [{ level: coverageLevel, code: 'SCENARIO_NOT_COVERED', message: 'Hãy sinh revision mới để kiểm tra kết quả nghiệp vụ trên dashboard trong phiên Admin.' }];
   }
   const actions = engine === 'RobotFramework'
     ? /\b(?:Click Element|Click Button|Input Text|Select From List|Select Checkbox|Unselect Checkbox|Press Keys)\b/i
     : /\.(?:click|fill|sendKeys|setValue|type|selectOption|selectByVisibleText|select|check|uncheck|press)\s*\(/i;
-  if (preparation) {
-    const assertions = {
-      Playwright: /\bexpect\s*\(.*|\b(?:assertText|assertCount)\s*\(/,
-      Selenium: /\bassert(?:\.|\()/,
-      Cypress: /\.(?:should|and)\s*\(|\bexpect\s*\(/,
-      WebdriverIO: /\bassert(?:\.|\()/,
-      RobotFramework: /\b(?:Should Be Equal|Should Contain|Element Should|Location Should)\b/,
-    };
-    if (!assertions[engine]?.test(source)) return [{ level: 'error', code: 'ASSERTION_MISSING', message: 'Thiếu kiểm tra kết quả mong đợi.' }];
-    const readOnlyAssertion = /toBeVisible\s*\(|toContainText\s*\(|toHaveCount\s*\(|Element Should|\.should\s*\(|assert\.(?:ok|equal)\s*\(/;
-    if (readOnlyAssertion.test(source) && !scenarioNeedsInteraction(testCase)) return [];
-  }
+  const readOnlyAssertion = /toBeVisible\s*\(|toContainText\s*\(|toHaveCount\s*\(|Element Should|\.should\s*\(|assert\.(?:ok|equal)\s*\(/;
+  if (preparation && readOnlyAssertion.test(source) && !scenarioNeedsInteraction(testCase)) return [];
   if (actions.test(source)) return [];
   const countAssertion = /\btoHaveCount\s*\(|\.to\.have\.length\(|assert\.equal\(\(await (?:driver\.findElements|browser\.\$\$)|Should Be Equal As Integers/;
   if (countAssertion.test(source) && (!preparation || !scenarioNeedsInteraction(testCase))) return [];
@@ -156,7 +146,7 @@ function validateScenarioCode({ code, engine, testCase, preparation }) {
   const explicitlyChecksRedirect = /(?:redirect|chuyển hướng|điều hướng|unauthorized|không có quyền|từ chối truy cập|access denied)/i.test(expected);
   const urlAssertion = engine === 'Playwright' ? /toHaveURL\s*\(/ : engine === 'RobotFramework' ? /Location Should (?:Be|Contain)/i : /getCurrentUrl\s*\(|getUrl\s*\(|cy\.url\s*\(/;
   if (explicitlyChecksRedirect && urlAssertion.test(source) && (!preparation || !scenarioNeedsInteraction(testCase))) return [];
-  return [{ level: 'error', code: 'SCENARIO_NOT_COVERED', message: 'Script chỉ mở trang hoặc kiểm tra URL, chưa thực hiện thao tác và xác nhận kết quả nghiệp vụ của Test Case.' }];
+  return [{ level: coverageLevel, code: 'SCENARIO_NOT_COVERED', message: 'Script chỉ mở trang hoặc kiểm tra URL, chưa thể hiện bước kiểm thử nghiệp vụ của Test Case.' }];
 }
 
 async function validateSyntax({ code, engine }) {
@@ -369,7 +359,7 @@ async function generateScript({ testCaseId, engine, userId, environmentId, prepa
   const validation = [...inputIssues, ...(foodRushDashboard ? [] : validateTestCase(resolvedCase)), ...validateCode({ code, engine })];
   validation.push(...await validateSyntax({ code, engine }));
   validation.push(...validateExecutableCode(code));
-  validation.push(...validateScenarioCode({ code, engine, testCase, preparation: prepared }));
+  validation.push(...validateScenarioCode({ code, engine, testCase, preparation: prepared, coverageLevel: 'warning' }));
   const generationErrors = validation.filter((issue) => issue.level === 'error');
   if (!confirmed && generationErrors.length) throw new AppError(generationErrors.map((issue) => `${issue.stepNumber ? 'Bước ' + issue.stepNumber + ' · ' : ''}${issue.message}`).join(' '), 422);
   const latest = await AutomationScript.findOne({ testCase: testCase._id, engine }).sort('-createdAt').select('rootScript revision');
@@ -391,7 +381,7 @@ async function validateScript(script) {
   script.validation = validateCode({ code: script.code, engine: script.engine });
   script.validation.push(...await validateSyntax({ code: script.code, engine: script.engine }));
   script.validation.push(...validateExecutableCode(script.code));
-  script.validation.push(...validateScenarioCode({ code: script.code, engine: script.engine, testCase, preparation: script.preparation }));
+  script.validation.push(...validateScenarioCode({ code: script.code, engine: script.engine, testCase, preparation: script.preparation, coverageLevel: 'warning' }));
   if (script.runtimeUrl || requiresRuntimeDraft(resolvedCase)) {
     if (!runtime || (script.runtimeUrl && script.runtimeUrl !== runtime.targetUrl)) script.validation.push({ level: 'error', message: 'Môi trường đã thay đổi hoặc chưa sẵn sàng. Hãy sinh script mới.' });
     else script.runtimeUrl = runtime.targetUrl;

@@ -1,7 +1,23 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { coverageSource, coverageEvidence, removeCoveredFindings } = require('../../manual-browser/codegen');
-const { sanitizeRecording, seleniumRecordingSteps } = require('../../manual-browser/codegen');
+const { appendRecordingUrlAssertion, recordingUrlExpectation, sanitizeRecording, seleniumRecordingSteps } = require('../../manual-browser/codegen');
+
+test('appends an environment-relative URL assertion after the last recorded action', () => {
+  const target = 'http://website.test/shop/';
+  const source = sanitizeRecording(`import { test, expect } from '@playwright/test';
+test('test', async ({ page }) => {
+  await page.goto('http://website.test/shop/');
+  await page.locator('#login').click();
+});`, target);
+  const expected = recordingUrlExpectation('http://website.test/shop/home?view=list#main', target);
+  const code = appendRecordingUrlAssertion(source, expected, target);
+  assert.match(code, /click\(\);\n  await expect\(page\)\.toHaveURL\(new URL\("\/shop\/home\?view=list#main", process\.env\.TARGET_URL \|\| "http:\/\/website\.test"\)\.toString\(\)\);\n\}\);/);
+  assert.equal(coverageEvidence(code, 'Playwright').assertions.length, 1);
+  for (const value of ['', 'https://other.test/', 'http://name:pass@website.test/shop/']) {
+    assert.throws(() => recordingUrlExpectation(value, target));
+  }
+});
 const { options } = require('../../services/automationScriptService');
 
 test('coverage evidence distinguishes recorded actions from explicit login assertions', () => {
@@ -66,6 +82,57 @@ test('review preserves masked value equality and drops only covered field findin
   assert.deepEqual(removeCoveredFindings(findings, steps, coverageEvidence(source)), [findings[1]]);
   const matched = coverageEvidence(coverageSource(code.replace('different-value', '$secret:CODEGEN_INPUT_2')));
   assert.deepEqual(removeCoveredFindings(findings, steps, matched), []);
+});
+
+test('login review recognizes recorder email and masked password locators and a generated URL assertion', () => {
+  const code = `
+    test('login', async ({ page }) => {
+      await page.goto(process.env.TARGET_URL || 'http://website.test/shop/');
+      await page.getByRole('link', { name: 'Sign In' }).click();
+      await page.getByRole('textbox', { name: 'you@example.test' }).fill('sample-email');
+      await page.getByRole('textbox', { name: '••••••••' }).fill('sample-password');
+      await expect(page.getByRole('textbox', { name: 'you@example.test' })).toHaveValue('sample-email');
+      await expect(page.getByRole('textbox', { name: '••••••••' })).toHaveValue('sample-password');
+      await page.locator('#login-btn').click();
+      await expect(page).toHaveURL(new URL('/shop/index.php', process.env.TARGET_URL || 'http://website.test').toString());
+    });
+  `;
+  const steps = [
+    { stepNumber: 1, action: 'Truy cập trang đăng nhập', expectedResult: 'Trang đăng nhập hiển thị.' },
+    { stepNumber: 2, action: 'Nhập email vào trường email.', expectedResult: 'Email được nhập vào trường email.' },
+    { stepNumber: 3, action: 'Nhập mật khẩu vào trường mật khẩu.', expectedResult: 'Mật khẩu được nhập vào trường mật khẩu.' },
+    { stepNumber: 4, action: 'Nhấn nút Đăng nhập.', expectedResult: 'Biểu tượng tài khoản xuất hiện.' },
+    { stepNumber: 5, action: 'Kiểm tra URL hiện tại.', expectedResult: 'URL chuyển đến /shop/index.php.' },
+  ];
+  const findings = [
+    'Thiếu xác nhận rằng trang đăng nhập hiển thị sau khi truy cập.',
+    'Chưa xác nhận rằng email đã được nhập vào trường email.',
+    'Thiếu xác nhận mật khẩu trong ô.',
+    'Thiếu kiểm tra biểu tượng tài khoản.',
+    'Chưa có kiểm tra URL hiện tại.',
+  ].map((detail, index) => ({ stepNumber: index + 1, kind: 'MissingAssertion', detail }));
+  const evidence = coverageEvidence(coverageSource(code));
+  assert.deepEqual(evidence.assertions.map(({ field }) => field), ['email', 'password', undefined]);
+  assert.equal(evidence.assertions[2].checkedUrl, '/shop/index.php');
+  assert.deepEqual(removeCoveredFindings(findings, steps, evidence), [findings[0], findings[3]]);
+
+  const wrong = coverageEvidence(coverageSource(code.replace(".toHaveValue('sample-password')", ".toHaveValue('different-password')").replace('/shop/index.php', '/shop/auth.php')));
+  assert.deepEqual(removeCoveredFindings(findings, steps, wrong), [findings[0], findings[2], findings[3], findings[4]]);
+
+  const multipleResults = steps.map(step => step.stepNumber === 2
+    ? { ...step, expectedResult: 'Email được nhập vào trường email và lỗi định dạng biến mất.' } : step);
+  assert.deepEqual(removeCoveredFindings(findings, multipleResults, evidence), [findings[0], findings[1], findings[3]]);
+  const sameRedirect = steps.map(step => step.stepNumber === 4 ? { ...step, expectedResult: 'Chuyển hướng đến /shop/index.php.' } : step);
+  assert.deepEqual(removeCoveredFindings(findings, sameRedirect, evidence), [findings[0]]);
+  const beforeClick = coverageEvidence(coverageSource(code.replace("await page.locator('#login-btn').click();", '').replace('.toString());', ".toString());\nawait page.locator('#login-btn').click();")));
+  assert.deepEqual(removeCoveredFindings(findings, sameRedirect, beforeClick), [findings[0], findings[3]]);
+  const homeSteps = steps.map(step => ({
+    ...step,
+    expectedResult: { 4: 'Người dùng được chuyển đến trang chính.', 5: 'URL phải là trang chính của người dùng.' }[step.stepNumber] || step.expectedResult,
+  }));
+  assert.deepEqual(removeCoveredFindings(findings, homeSteps, evidence), [findings[0]]);
+  assert.deepEqual(removeCoveredFindings(findings, homeSteps, wrong), [findings[0], findings[2], findings[3]]);
+  assert.deepEqual(removeCoveredFindings(findings, homeSteps, beforeClick), [findings[0], findings[3]]);
 });
 
 test('the same recording preserves test data for Playwright and generates executable Selenium code', async () => {

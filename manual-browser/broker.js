@@ -32,7 +32,15 @@ function createBroker({ secret, docker = new Docker(), image = process.env.MANUA
       try { if ((await requestRuntime(existing, '/health', { signal: AbortSignal.timeout(2500) })).ok) return existing; } catch { /* expired/crashed browser */ }
       await destroy(key);
     }
-    if (sessions.size + [...pending.keys()].filter((entry) => entry !== key).length >= maxSessions || [...sessions.keys(), ...pending.keys()].some((entry) => entry.startsWith(`${identity.userId}:`) && entry !== key)) throw Object.assign(new Error('Đã đạt giới hạn phiên. Kết thúc phiên Manual đang mở trước.'), { status: 409 });
+    const blockingKey = [...sessions.keys(), ...pending.keys()].find((entry) => entry.startsWith(`${identity.userId}:`) && entry !== key);
+    if (blockingKey) {
+      throw Object.assign(new Error('Bạn đang có một phiên trình duyệt khác. Hãy kết thúc phiên đó để mở phiên này.'), {
+        status: 409, details: { blockingExecutionId: blockingKey.split(':')[1] },
+      });
+    }
+    if (sessions.size + [...pending.keys()].filter((entry) => entry !== key).length >= maxSessions) {
+      throw Object.assign(new Error('Trình duyệt kiểm thử đang hết chỗ. Hãy thử kết nối lại sau.'), { status: 409 });
+    }
     try { await validateUrl(targetUrl); }
     catch (error) { throw Object.assign(new Error(error.message), { status: error.statusCode || 400 }); }
     const token = crypto.randomBytes(32).toString('hex');
@@ -85,6 +93,18 @@ function createBroker({ secret, docker = new Docker(), image = process.env.MANUA
   app.delete('/session', async (req, res, next) => {
     try { const key = keyFor(req.identity); if (pending.has(key)) await pending.get(key).catch(() => {}); await destroy(key); res.json({ status: 'Ended' }); } catch (error) { next(error); }
   });
+  app.post('/release-blocking-session', async (req, res, next) => {
+    const executionId = req.body?.executionId;
+    if (typeof executionId !== 'string' || !/^[a-f0-9]{24}$/.test(executionId) || executionId === req.identity.executionId) {
+      return res.status(400).json({ error: 'Phiên cần kết thúc không hợp lệ.' });
+    }
+    try {
+      const key = keyFor({ userId: req.identity.userId, executionId });
+      await pending.get(key)?.catch(() => {});
+      await destroy(key);
+      res.json({ status: 'Ended' });
+    } catch (error) { next(error); }
+  });
   app.use(async (req, res, next) => {
     const key = keyFor(req.identity); const item = sessions.get(key);
     if (!item) return res.status(404).json({ error: 'Phiên đã kết thúc hoặc hết thời gian chờ. Bấm Bắt đầu để mở phiên mới.' });
@@ -108,7 +128,10 @@ function createBroker({ secret, docker = new Docker(), image = process.env.MANUA
       res.end();
     } catch (error) { if (abort.signal.aborted) return; if (res.headersSent) res.end(); else next(Object.assign(new Error('Không kết nối được trình duyệt Manual.'), { status: 503 })); }
   });
-  app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.status ? error.message : 'Dịch vụ Manual Browser gặp lỗi.' }));
+  app.use((error, _req, res, _next) => res.status(error.status || 500).json({
+    error: error.status ? error.message : 'Dịch vụ Manual Browser gặp lỗi.',
+    ...(error.status === 409 && error.details && { details: error.details }),
+  }));
   return { app, cleanupOrphans, reap, close: async () => { clearInterval(prune); await Promise.all([...sessions.keys()].map(destroy)); }, sessions };
 }
 if (require.main === module) {

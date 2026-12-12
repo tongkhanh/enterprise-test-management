@@ -25,7 +25,7 @@ const read = (key, fallback) => JSON.parse(localStorage.getItem(key) || JSON.str
 let plans = read('audit-plans', []);
 let execution = read('audit-execution', { _id: 'execution', testCase: { _id: 'case', title: 'Synthetic login', testSteps: [{ stepNumber: 1, action: 'Previously checked', expectedResult: 'Confirmed' }, { stepNumber: 2, action: 'Untested step', expectedResult: 'Must be checked' }] }, stepResults: [{ stepNumber: 1, status: 'Passed', actualResult: 'Confirmed previously' }], result: 'Passed', qaVerdict: 'Passed', actualResult: 'Saved QA note', runtimeUrl: 'https://example.test/' });
 const settings = location.search.includes('settings');
-if (settings) useAuthStore.setState({user:{_id:'owner'}});
+if (settings || location.search.includes('lab')) useAuthStore.setState({user:{_id:'owner'}});
 const auto = location.search.includes('automation');
 const triage = location.search.includes('triage');
 if (triage && !localStorage.getItem('audit-triage-initialized')) { execution = { ...execution, result:'Failed', qaVerdict:null, qaReviewedAt:null, actualResult:'Observed failure', duration:0, triage:null }; localStorage.setItem('audit-triage-initialized','true'); localStorage.setItem('audit-execution',JSON.stringify(execution)); }
@@ -180,6 +180,52 @@ try {
   console.log('PASS: Automation readiness blocks execution, ready scripts open the read-only runner workspace, and assertions are visible.');
 
   await page.goto(`${base}?lab&project=project&section=scripts`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  const recordingStarts = [];
+  const recordingDeletes = [];
+  const blockingExecutionId = 'cafecafecafecafecafecafe';
+  let releasedRecording = false;
+  await page.route('**/api/v1/automation-recordings/**', async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.endsWith('/stream')) {
+      await route.fulfill({ contentType: 'text/event-stream', body: 'event: state\ndata: {"tabs":[],"url":"https://example.test/"}\n\n' });
+      return;
+    }
+    if (pathname.endsWith('/release-blocking-session')) {
+      assert.equal(request.postDataJSON().executionId, blockingExecutionId);
+      releasedRecording = true;
+    } else if (request.method() === 'POST') {
+      recordingStarts.push(pathname);
+      if (!releasedRecording) {
+        await route.fulfill({ status: 409, json: { error: 'Bạn đang có một phiên trình duyệt khác.', details: { blockingExecutionId } } });
+        return;
+      }
+    }
+    if (request.method() === 'DELETE') recordingDeletes.push(pathname);
+    await route.fulfill({ json: { data: { status: 'Ready' } } });
+  });
+  const recorder = page.getByRole('dialog', { name: 'Ghi thao tác trình duyệt' });
+  const startRecording = page.getByRole('button', { name: 'Ghi thao tác bằng Playwright' });
+  const resumeRecording = page.getByRole('button', { name: 'Tiếp tục bản ghi' });
+  const startRequest = () => page.waitForResponse((response) => response.request().method() === 'POST' && response.url().includes('/automation-recordings/') && !response.url().endsWith('/release-blocking-session'));
+  await page.getByRole('checkbox', { name: 'Chọn Synthetic login', exact: true }).check();
+  await Promise.all([startRequest(), startRecording.click()]);
+  page.once('dialog', (dialog) => dialog.accept());
+  await Promise.all([startRequest(), recorder.getByRole('button', { name: 'Đóng phiên cũ và kết nối lại' }).click()]);
+  assert.equal(releasedRecording, true);
+  await recorder.getByRole('button', { name: 'Thu gọn bản ghi' }).click();
+  await recorder.waitFor({ state: 'hidden' });
+  assert.deepEqual(recordingDeletes, []);
+  await page.reload();
+  await Promise.all([startRequest(), resumeRecording.click()]);
+  assert.equal(recordingStarts.length, 3);
+  assert.ok(recordingStarts.every((pathname) => pathname === recordingStarts[0]), 'Reopening must use the original recording session');
+  await recorder.getByRole('button', { name: 'Hủy bản ghi' }).click();
+  await recorder.waitFor({ state: 'hidden' });
+  assert.deepEqual(recordingDeletes, [recordingStarts[0]]);
+  assert.equal(await page.evaluate(() => localStorage.getItem('etms-active-recording:owner')), null);
+  console.log('PASS: Automation Lab can release the blocking session, reconnect after hiding and reloading, and clear the recording on cancel.');
+
   await page.getByRole('checkbox', { name: 'Chọn Synthetic login', exact: true }).check();
   await page.getByRole('button', { name: 'Chạy các case đã chọn' }).click();
   await page.locator('select').filter({ has: page.locator('option', { hasText: 'Chọn môi trường sẵn sàng' }) }).selectOption('environment');

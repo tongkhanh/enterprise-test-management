@@ -58,6 +58,7 @@ async function main() {
         data = { plan: { _id: 'new-plan' }, run: newRun };
       } else if (endpoint === '/test-runs') data = [run, newRun].filter(Boolean);
       else if (endpoint === '/test-runs/new-run') data = { run: newRun, executions: [], scripts: [], automationJobs: [] };
+      else if (endpoint === '/test-runs/manual-run') data = { run, executions: [], scripts: [], automationJobs: [] };
       else if (endpoint === '/board-items') data = { items, columns: Object.fromEntries(['Backlog', 'Todo', 'InProgress', 'InReview', 'Done'].map((s) => [s, items.filter((i) => i.status === s)])) };
       await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ success: true, data }) });
     });
@@ -117,7 +118,11 @@ async function main() {
     if (process.env.BOARD_QA_SCREENSHOT) await page.screenshot({ path: process.env.BOARD_QA_SCREENSHOT, fullPage: true });
     await page.getByRole('button', { name: /Lượt Manual/ }).click();
     await page.waitForURL((url) => url.pathname.endsWith('/test-execution') && url.searchParams.get('run') === 'manual-run');
-    console.log('PASS: Suite-level Test Run controls and case selection; no execution actions in case Kanban; native drag, rollback, and legacy Board navigation.');
+    await page.goto(`${origin}/studio/test-execution?project=p1&step=execution`);
+    await page.getByText(/Quản lý kế hoạch và Test Run · 0 kế hoạch · 2 đợt chạy/).click();
+    await page.getByText('Lượt Manual', { exact: true }).locator('..').getByRole('button', { name: 'Mở Test Run' }).click();
+    await page.waitForURL((url) => url.searchParams.get('run') === 'manual-run');
+    console.log('PASS: Suite Test Run controls, drag and rollback, legacy Board navigation, and historical Manual Run without a matching profile or plan.');
   } finally { if (browser) await browser.close(); server.close(); }
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

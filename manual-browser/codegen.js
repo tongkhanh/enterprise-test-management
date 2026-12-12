@@ -43,18 +43,46 @@ function sanitizeRecording(source, targetUrl, { preview = false } = {}) {
   return code;
 }
 
-function seleniumRecordingSteps(source, targetUrl) {
+function playwrightTestBody(source) {
   const file = ts.createSourceFile('recording.spec.ts', source, ts.ScriptTarget.Latest, true);
   const tests = file.statements.filter(statement =>
     ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression) &&
     statement.expression.expression.getText(file) === 'test');
   const callback = tests[0]?.expression.arguments[1];
   if (file.parseDiagnostics.length || tests.length !== 1 || !callback || !ts.isArrowFunction(callback) || !ts.isBlock(callback.body)) {
-    throw new Error('Selenium cần bản ghi Playwright có một Test Case.');
+    return null;
   }
+  return { file, body: callback.body };
+}
+
+function recordingUrlExpectation(value, targetUrl) {
+  const target = new URL(targetUrl);
+  let expected;
+  try {
+    if (typeof value !== 'string' || !value.trim() || value.length > 4096) throw new Error();
+    expected = new URL(value.trim(), target);
+    if (expected.origin !== target.origin || expected.username || expected.password || expected.pathname.startsWith('//')) throw new Error();
+  } catch {
+    throw new Error('Nhập URL mong đợi hoặc đường dẫn thuộc website đang ghi.');
+  }
+  return expected.pathname + expected.search + expected.hash;
+}
+
+function appendRecordingUrlAssertion(source, expectedPath, targetUrl) {
+  const test = playwrightTestBody(source);
+  if (!test) throw new Error('Không xác định được vị trí thêm kiểm tra URL trong bản ghi.');
+  const end = test.body.end - 1;
+  const assertion = `  await expect(page).toHaveURL(new URL(${JSON.stringify(expectedPath)}, process.env.TARGET_URL || ${JSON.stringify(new URL(targetUrl).origin)}).toString());\n`;
+  return source.slice(0, end) + assertion + source.slice(end);
+}
+
+function seleniumRecordingSteps(source, targetUrl) {
+  const test = playwrightTestBody(source);
+  if (!test) throw new Error('Selenium cần bản ghi Playwright có một Test Case.');
+  const { file, body } = test;
   const steps = [];
   const target = new URL(targetUrl);
-  for (const [index, statement] of callback.body.statements.entries()) {
+  for (const [index, statement] of body.statements.entries()) {
     const unsupported = () => new Error(`Dòng ${file.getLineAndCharacterOfPosition(statement.getStart(file)).line + 1}: thao tác hoặc locator chưa hỗ trợ chuyển sang Selenium.`);
     const awaited = ts.isExpressionStatement(statement) && statement.expression;
     const call = awaited && ts.isAwaitExpression(awaited) && awaited.expression;
@@ -162,6 +190,36 @@ function sameUrlExpression(left, right, file) {
   return left.getText(file) === right.getText(file);
 }
 
+function fieldKind(text) {
+  if (/password|mật khẩu|•{3,}/iu.test(text)) return 'password';
+  if (/e[- ]?mail|[\w.+-]+@[\w.-]+\.[a-z]{2,}/iu.test(text)) return 'email';
+  if (/user[-_ ]?name|tên đăng nhập/iu.test(text)) return 'username';
+}
+
+function assertedUrl(node, file) {
+  if (node && ts.isStringLiteralLike(node)) return node.text;
+  const construction = methodCall(node, 'toString')?.expression.expression;
+  if (!construction || !ts.isNewExpression(construction) || construction.expression.getText(file) !== 'URL') return;
+  const path = construction.arguments?.[0];
+  if (path && ts.isStringLiteralLike(path) && /^\/(?!\/)/u.test(path.text)) return path.text;
+}
+
+function matchesRecordedHome(navigation, asserted, file) {
+  const constructor = methodCall(asserted, 'toString')?.expression.expression;
+  if (!constructor || !ts.isNewExpression(constructor) || constructor.expression.getText(file) !== 'URL') return false;
+  const [path, base] = constructor.arguments || [];
+  if (!path || !ts.isStringLiteralLike(path) || !base || !ts.isBinaryExpression(base) || !ts.isBinaryExpression(navigation) ||
+      base.operatorToken.kind !== ts.SyntaxKind.BarBarToken || navigation.operatorToken.kind !== ts.SyntaxKind.BarBarToken ||
+      base.left.getText(file) !== 'process.env.TARGET_URL' || !sameUrlExpression(base.left, navigation.left, file) ||
+      !ts.isStringLiteralLike(base.right) || !ts.isStringLiteralLike(navigation.right) ||
+      !URL.canParse(base.right.text) || !URL.canParse(navigation.right.text)) return false;
+  const entry = new URL(navigation.right.text);
+  if (new URL(base.right.text).origin !== entry.origin || entry.search || entry.hash) return false;
+  if (/\/index\.(?:php|html?)$/iu.test(entry.pathname)) return path.text === entry.pathname;
+  return entry.pathname.endsWith('/') && path.text.startsWith(entry.pathname) &&
+    /^(?:index\.(?:php|html?))?$/iu.test(path.text.slice(entry.pathname.length));
+}
+
 function seleniumCoverageEvidence(file) {
   const actions = [];
   const assertions = [];
@@ -203,8 +261,7 @@ function seleniumCoverageEvidence(file) {
         if (fill?.value && expected && ts.isStringLiteralLike(expected) &&
             /^\[giá trị nhập đã ẩn #\d+\]$/u.test(expected.text) && sameUrlExpression(fill.value, expected, file)) {
           result.matchesFilledValueAtLine = fill.line;
-          if (/password|mật khẩu/iu.test(selector)) result.field = 'password';
-          else if (/user[-_ ]?name|tên đăng nhập/iu.test(selector)) result.field = 'username';
+          result.field = fieldKind(selector);
         }
         const currentUrl = methodCall(equality.arguments[0], 'getCurrentUrl');
         const url = expected && ts.isPropertyAccessExpression(expected) && expected.name.text === 'href' ? expected.expression : null;
@@ -260,16 +317,23 @@ function coverageEvidence(source, engine = 'Playwright') {
           const fill = fills.findLast(item => item.block === block && item.locator === locator);
           if (fill?.value && ts.isStringLiteralLike(fill.value) && fill.value.text === value.text) {
             assertion.matchesFilledValueAtLine = fill.line;
-            if (/password|mật khẩu/iu.test(locator)) assertion.field = 'password';
-            else if (/user[-_ ]?name|tên đăng nhập/iu.test(locator)) assertion.field = 'username';
+            assertion.field = fieldKind(locator);
           }
         }
         if (!negated && name.text === 'toHaveURL' && page && ts.isIdentifier(page)) {
           const navigation = navigations.find(item => item.scope === scope && item.page === page.text);
+          if (block && navigation?.block === block) {
+            assertion.checkedUrl = assertedUrl(value, file);
+          }
           if (navigation && sameUrlExpression(navigation.url, node.arguments[0], file)) {
             assertion.matchesStartingUrlAtLine = navigation.line;
+          }
+          if (assertion.checkedUrl || assertion.matchesStartingUrlAtLine) {
             const click = clicks.findLast(item => block && item.block === block && navigation.block === block && item.line > navigation.line);
-            if (click) assertion.afterClickAtLine = click.line;
+            if (click) {
+              assertion.afterClickAtLine = click.line;
+              if (matchesRecordedHome(navigation.url, value, file)) assertion.checksHomeAfterLogin = true;
+            }
           }
         }
         assertions.push(assertion);
@@ -288,14 +352,46 @@ function removeCoveredFindings(findings, steps, evidence) {
     .filter(step => /(?:bấm|nhấn|click|chọn)\s+(?:vào\s+)?(?:nút\s+)?(?:login\b|đăng nhập)/iu.test(step.action || ''))
     .map(step => step.stepNumber));
   const loginUrlOnly = /^(?:Thiếu|Chưa có|Không có)\s+(?:kiểm tra|xác nhận)(?:\s+rằng)?\s+(?:người dùng\s+)?(?:vẫn|còn)\s+ở\s+trang đăng nhập(?:\s+sau khi\s+(?:bấm|nhấn|click)\s+(?:nút\s+)?(?:Login|đăng nhập))?\.?$/iu;
-  const fieldOnly = /^(?:Thiếu|Chưa có|Không có)\s+(?:kiểm tra|xác nhận)(?:\s+rằng)?\s+(tên đăng nhập|mật khẩu)\s+(?:đã\s+)?được nhập vào trường tương ứng\.?$/iu;
+  const fieldOnly = /^(?:Thiếu|Chưa(?: có)?|Không có)\s+(?:kiểm tra|xác nhận)(?:\s+rằng)?\s+(email|e-mail|tên đăng nhập|mật khẩu)\s+(?:đã\s+)?được (?:nhập|điền) vào (?:đúng )?(?:trường|ô)\s+(tương ứng|email|e-mail|tên đăng nhập|mật khẩu)\.?$/iu;
+  const valueOnly = /^(email|e-mail|tên đăng nhập|mật khẩu)\s+(?:đã\s+)?được (?:nhập|điền) vào (?:đúng )?(?:trường|ô)\s+(tương ứng|email|e-mail|tên đăng nhập|mật khẩu)\.?$/iu;
+  const urlOnlyMissing = /^(?:Thiếu|Chưa(?: có)?|Không có)\s+(?:kiểm tra|xác nhận|assertion kiểm tra)(?:\s+rằng)?\s+URL(?:\s+(?:hiện tại|sau khi đăng nhập))*\.?$/iu;
+  const homeOnly = /^(?:người dùng (?:đã |được )?chuyển (?:hướng )?(?:đến|tới|sang)|URL (?:hiện tại )?phải là) trang chính(?: của người dùng)?\.?$/iu;
+  const urlAssertions = evidence.assertions.filter(({ checkedUrl }) => checkedUrl);
   return findings.filter(item => {
     if (item.kind !== 'MissingAssertion') return true;
     if (checksLoginUrl && loginActions.has(item.stepNumber) && loginUrlOnly.test(item.detail)) return false;
-    const field = fieldOnly.exec(item.detail)?.[1].toLowerCase();
-    const action = steps.find(step => step.stepNumber === item.stepNumber)?.action?.toLowerCase() || '';
-    return !field || !action.includes(field) || !checkedFields.has(field === 'mật khẩu' ? 'password' : 'username');
+    const step = steps.find(step => step.stepNumber === item.stepNumber);
+    const action = (step?.action || '').trim();
+    const expected = (step?.expectedResult || '').trim();
+    const field = fieldKind(action);
+    if (field && /^(?:nhập|điền)\b/iu.test(action) && checkedFields.has(field)) {
+      const result = valueOnly.exec(expected) || (!expected && fieldOnly.exec(item.detail));
+      if (result && fieldKind(result[1]) === field && (/^tương ứng$/iu.test(result[2]) || fieldKind(result[2]) === field)) return false;
+    }
+    const checksUrl = /^(?:kiểm tra|xác nhận|đối chiếu)\s+URL\b/iu.test(action);
+    if ((checksUrl || loginActions.has(item.stepNumber)) && homeOnly.test(expected) &&
+        urlAssertions.some(({ checksHomeAfterLogin }) => checksHomeAfterLogin)) return false;
+    const checkedUrls = urlAssertions
+      .filter(({ afterClickAtLine }) => afterClickAtLine || (!loginActions.has(item.stepNumber) && !/sau khi (?:bấm |nhấn )?(?:nút )?đăng nhập/iu.test(expected)))
+      .map(({ checkedUrl }) => checkedUrl);
+    if ((checksUrl || loginActions.has(item.stepNumber)) && checkedUrls.length) {
+      const route = expected.match(/https?:\/\/[^\s"'<>]+|(?:^|[\s"'`])(\/(?!\/)[^\s"'`<>]+)/iu);
+      const expectedUrl = (route?.[1] || route?.[0])?.replace(/[.,;)]+$/u, '');
+      if (expectedUrl) {
+        const urlMatches = checkedUrls.some(url => {
+          if (url === expectedUrl) return true;
+          if (!expectedUrl.startsWith('/') || !/^https?:\/\//iu.test(url) || !URL.canParse(url)) return false;
+          const actual = new URL(url);
+          return actual.pathname + actual.search + actual.hash === expectedUrl;
+        });
+        if (urlMatches && !/[;\n]|(?:^|\s)(?:và|hoặc|đồng thời|không|khác)(?:\s|$)/iu.test(expected) &&
+            (checksUrl || /chuyển (?:hướng )?(?:đến|tới|sang)|URL/iu.test(expected))) return false;
+      } else if (checksUrl && urlOnlyMissing.test(item.detail)) {
+        return false;
+      }
+    }
+    return true;
   });
 }
 
-module.exports = { sanitizeRecording, seleniumRecordingSteps, coverageSource, coverageEvidence, removeCoveredFindings };
+module.exports = { sanitizeRecording, recordingUrlExpectation, appendRecordingUrlAssertion, seleniumRecordingSteps, coverageSource, coverageEvidence, removeCoveredFindings };

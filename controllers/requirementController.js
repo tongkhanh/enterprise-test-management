@@ -174,6 +174,8 @@ const importStories = async (req, res) => {
           fileHash: document.fileHash, detectedType: 'UserStory', sharedContext, artifactCount: pending.length, createdBy: req.user._id,
         }], { session });
         created = await UserStory.insertMany(pending.map((item) => ({ ...item, sourceDocument: { ...item.sourceDocument, importBatch: batch._id } })), { session });
+        batch.createdArtifactIds = created.map((item) => item._id);
+        await batch.save({ session });
       } else created = [];
     });
   } catch (error) {

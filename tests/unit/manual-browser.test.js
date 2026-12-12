@@ -28,6 +28,10 @@ test('broker requests bind identity, operation and body; browser JWTs cannot be 
   assert.throws(() => verifyRequest(ordinary, request, secret));
   for (const events of [[{ type: 'eval', code: 'process.exit()' }], [{ type: 'pointer', event: 'down', x: Infinity, y: 1 }], [{ type: 'text', text: 'x'.repeat(4097) }], Array(33).fill({ type: 'reload' })]) assert.throws(() => validateInput(events));
   assert.doesNotThrow(() => validateInput([{ type: 'text', text: 'Đăng nhập' }, { type: 'key', event: 'down', key: 'Enter' }]));
+  const assertionMode = [{ type: 'recording-mode', mode: 'assertingValue' }];
+  assert.throws(() => validateInput(assertionMode));
+  assert.deepEqual(validateInput(assertionMode, { recording: true }), assertionMode);
+  assert.throws(() => validateInput([{ type: 'recording-mode', mode: 'none' }], { recording: true }));
 });
 
 test('broker isolates owners, reuses reconnects, caps containers, reaps idle sessions and cleans failed starts', async (t) => {
@@ -55,12 +59,17 @@ test('broker isolates owners, reuses reconnects, caps containers, reaps idle ses
     await request(other, 'POST', '/session', { targetUrl: 'https://example.test/' });
     assert.equal(options.length, 2);
     assert.notEqual(options[0].Env[0], options[1].Env[0]);
-    await request({ ...identity, executionId: 'dddddddddddddddddddddddd' }, 'POST', '/session', { targetUrl: 'https://example.test/' }, 409);
+    const replacement = { ...identity, executionId: 'dddddddddddddddddddddddd' };
+    const blocked = await request(replacement, 'POST', '/session', { targetUrl: 'https://example.test/' }, 409);
+    assert.equal((await blocked.json()).details.blockingExecutionId, identity.executionId);
     crashed = true;
     await request(other, 'POST', '/session', { targetUrl: 'https://example.test/' });
     assert.equal(options.length, 3, 'reconnecting replaces a dead browser instead of returning a stale session');
-    await request(identity, 'DELETE', '/session');
+    await request({ ...replacement, userId: 'eeeeeeeeeeeeeeeeeeeeeeee' }, 'POST', '/release-blocking-session', { executionId: identity.executionId });
+    await request(identity, 'GET', '/session');
+    await request(replacement, 'POST', '/release-blocking-session', { executionId: identity.executionId });
     await request(identity, 'GET', '/session', undefined, 404);
+    await request(other, 'GET', '/session');
     for (const session of broker.sessions.values()) session.lastActivity = Date.now() - 16 * 60 * 1000;
     await broker.reap(); assert.equal(broker.sessions.size, 0); assert.equal(removed.length, 3);
     t.mock.method(docker, 'createContainer', async () => ({ start: async () => { throw new Error('start failure'); }, remove: async () => removed.push('failed') }));

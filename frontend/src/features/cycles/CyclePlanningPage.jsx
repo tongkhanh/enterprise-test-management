@@ -9,6 +9,7 @@ import { idOf } from '@/lib/utils'
 import CycleCaseSummary, { statusLabel } from './CycleCaseSummary'
 import RoadmapCyclePanel from './RoadmapCyclePanel'
 import CycleProposalReview from './CycleProposalReview'
+import CycleProposalHistory from './CycleProposalHistory'
 
 function ScheduleHint({ hint }) {
   if (!hint) return null
@@ -144,6 +145,7 @@ export default function CyclePlanningPage({ embeddedProject = '' }) {
       setSelected(result.recommendations.map((row) => row.boardItemId))
       setItemQuery('')
       setItemFilter(result.recommendations.length ? 'selected' : 'available')
+      qc.invalidateQueries({ queryKey: ['cycle-proposals', active] })
       toast.success(result.generatedBy === 'AI' ? 'Đã đề xuất Suite cho Cycle. Rà soát trước khi áp dụng.' : 'Đã tạo đề xuất theo ưu tiên và thời gian.')
     },
     onError: (error) => toast.error(error.message),
@@ -162,22 +164,11 @@ export default function CyclePlanningPage({ embeddedProject = '' }) {
     },
     onError: (error) => { toast.error(error.message); source.refetch(); cycles.refetch() },
   })
-  const suggestRoadmap = useMutation({ mutationFn: () => agileApi.suggestCycleRoadmap({ project: active, testPlanId: planId, ...suiteScope, capacityMinutes: Number(capacityMinutes), maxCases: maxCaseLimit, cycleCount: roadmapCount, cycleCountMode, existingCycleIds: cycleCountMode === 'total' ? existingCycleIds : [] }), onSuccess: (result) => {
-    const first = new Date(); first.setHours(0, 0, 0, 0)
-    const normalized = { ...result, cycles: result.cycles.filter((group) => group.existingCycleId || group.assignments.length || roadmapCount > 0) }
-    for (const group of normalized.cycles.filter((item) => item.existingCycleId)) {
-      const dayAfter = new Date(`${group.endDate.slice(0, 10)}T00:00:00`)
-      dayAfter.setDate(dayAfter.getDate() + 1)
-      if (dayAfter > first) first.setTime(dayAfter.getTime())
-    }
-    setRoadmap({ ...normalized, cycles: normalized.cycles.map((item) => {
-      if (item.existingCycleId) return { ...item, startDate: item.startDate.slice(0, 10), endDate: item.endDate.slice(0, 10) }
-      const start = new Date(first)
-      const end = new Date(start); end.setDate(end.getDate() + 6)
-      first.setDate(first.getDate() + 7)
-      return { ...item, startDate: calendarDate(start), endDate: calendarDate(end) }
-    }) }); setRoadmapPage(1)
-    toast.success(`Đã tạo roadmap nháp ${normalized.cycles.length} Cycle. Hãy chỉnh sửa trước khi áp dụng.`)
+  const suggestRoadmap = useMutation({ mutationFn: () => agileApi.suggestCycleRoadmap({ project: active, testPlanId: planId, ...suiteScope, capacityMinutes: Number(capacityMinutes), maxCases: maxCaseLimit, cycleCount: roadmapCount, cycleCountMode, existingCycleIds: cycleCountMode === 'total' ? existingCycleIds : [], startOn: calendarDate(new Date()) }), onSuccess: (result) => {
+    setRoadmap({ ...result, cycles: result.cycles.map((item) => ({ ...item, startDate: item.startDate.slice(0, 10), endDate: item.endDate.slice(0, 10) })) })
+    setRoadmapPage(1)
+    qc.invalidateQueries({ queryKey: ['cycle-proposals', active] })
+    toast.success(`Đã lưu roadmap nháp ${result.cycles.length} Cycle. Hãy rà soát trước khi áp dụng.`)
   }, onError: (error) => toast.error(error.message) })
   const applyRoadmap = useMutation({
     mutationFn: () => agileApi.applyCycleRoadmap({ project: active, testPlanId: planId, ...suiteScope, generatedBy: roadmap.generatedBy, assumptions: roadmap.assumptions, cycles: roadmap.cycles.map((item) => ({ ...item, boardItemIds: item.assignments.map((row) => row.boardItemId) })) }),
@@ -284,7 +275,10 @@ export default function CyclePlanningPage({ embeddedProject = '' }) {
           {[['01', 'Chọn Test Plan', 'Xác định phạm vi đã duyệt'], ['02', 'Chọn Cycle', 'Kiểm tra capacity còn lại'], ['03', 'Xếp lịch theo Suite', 'AI đề xuất, QA quyết định']].map(([number, title, description]) => <div key={number} className="rounded-xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm"><div className="flex items-center gap-2"><span className="text-xs font-bold text-violet-200">{number}</span><strong className="text-sm text-white">{title}</strong></div><p className="mt-1 text-xs leading-5 text-slate-300">{description}</p></div>)}
         </div>
       </div>
-      <div className="relative z-10 flex items-center gap-1 rounded-xl bg-white/70 p-1 ring-1 ring-violet-200"><button type="button" disabled={busy} onClick={() => changePlanningMode('single')} className={`rounded-lg px-3 py-2 text-sm font-medium transition ${planningMode === 'single' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:bg-violet-50 hover:text-violet-700'}`}>Một Cycle</button><button type="button" disabled={busy} onClick={() => changePlanningMode('roadmap')} className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition ${planningMode === 'roadmap' ? 'bg-violet-600 text-white shadow-sm' : 'text-slate-600 hover:bg-violet-50 hover:text-violet-700'}`}><Sparkles className="h-3.5 w-3.5" />AI roadmap</button></div>
+      <div className="relative z-10 flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-1 rounded-xl bg-white/70 p-1 ring-1 ring-violet-200"><button type="button" disabled={busy} onClick={() => changePlanningMode('single')} className={`rounded-lg px-3 py-2 text-sm font-medium transition ${planningMode === 'single' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:bg-violet-50 hover:text-violet-700'}`}>Một Cycle</button><button type="button" disabled={busy} onClick={() => changePlanningMode('roadmap')} className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition ${planningMode === 'roadmap' ? 'bg-violet-600 text-white shadow-sm' : 'text-slate-600 hover:bg-violet-50 hover:text-violet-700'}`}><Sparkles className="h-3.5 w-3.5" />AI roadmap</button></div>
+        <CycleProposalHistory key={active} project={active} />
+      </div>
     </header>
 
     <div className="overflow-hidden rounded-2xl border border-white/80 bg-white/85 shadow-xl shadow-slate-300/20 backdrop-blur-sm dark:border-slate-800 dark:bg-[#17181d]">

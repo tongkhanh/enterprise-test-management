@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { Eye, ScanText, TextCursorInput, ListTree, Link2 } from 'lucide-react';
 import { api, executionApi } from '@/api/client';
 import { useAuthStore } from '@/store/authStore';
 import { Button, Input, Select } from '@/components/ui';
 
-export default function RemoteManualBrowser({ executionId, onEvidence, recordingPath, recordingEngine, onRecordingCode, onRecorded, onCancelRecording }) {
+const assertionTools = [
+  { mode: 'assertingVisibility', label: 'Kiểm tra hiển thị', matcher: 'toBeVisible()', icon: Eye, instruction: 'Bấm vào phần tử cần xuất hiện, ví dụ tiêu đề trang.' },
+  { mode: 'assertingText', label: 'Kiểm tra nội dung', matcher: 'toContainText()', icon: ScanText, instruction: 'Bấm vào đoạn chữ cần kiểm tra rồi xác nhận nội dung trong hộp thoại Playwright.' },
+  { mode: 'assertingValue', label: 'Kiểm tra giá trị ô nhập', matcher: 'toHaveValue()', icon: TextCursorInput, instruction: 'Bấm vào ô đã điền để ghi nhận giá trị của ô đó.' },
+  { mode: 'assertingSnapshot', label: 'Kiểm tra cấu trúc', matcher: 'toMatchAriaSnapshot()', icon: ListTree, instruction: 'Bấm vào vùng cần kiểm tra, ví dụ một biểu mẫu hoặc bảng.' },
+];
+
+export default function RemoteManualBrowser({ executionId, onEvidence, recordingPath, recordingEngine, onRecordingCode, onRecorded, onCancelRecording, onSuspendRecording }) {
   const canvas = useRef(null); const stream = useRef(null); const pending = useRef([]); const timer = useRef(null); const sending = useRef(false);
   const alive = useRef(false); const lastMove = useRef(0); const generation = useRef(0);
   const control = useRef(null); const acknowledgement = useRef(null); const sequence = useRef(0);
@@ -12,7 +20,9 @@ export default function RemoteManualBrowser({ executionId, onEvidence, recording
   const [state, setState] = useState({ tabs: [], url: '' }); const [address, setAddress] = useState(''); const [dialog, setDialog] = useState(null); const [dialogText, setDialogText] = useState('');
   const [capturing, setCapturing] = useState(false);
   const [finishing, setFinishing] = useState(false);
+  const [blockingExecutionId, setBlockingExecutionId] = useState('');
   const [insertText, setInsertText] = useState('');
+  const [expectedUrl, setExpectedUrl] = useState(null);
   const phaseRef = useRef(phase); phaseRef.current = finishing ? 'saving' : phase;
 
   async function flush() {
@@ -45,6 +55,7 @@ export default function RemoteManualBrowser({ executionId, onEvidence, recording
     const version = ++generation.current;
     pending.current = []; clearTimeout(timer.current); setDialog(null);
     stream.current?.abort(); control.current?.close(); const controller = new AbortController(); stream.current = controller;
+    setBlockingExecutionId('');
     setPhase('starting'); setMessage('Đang mở hoặc kết nối lại phiên trình duyệt…');
     try {
       if (recordingPath) await api.post(recordingPath, {}, { timeout: 75000 });
@@ -91,14 +102,19 @@ export default function RemoteManualBrowser({ executionId, onEvidence, recording
         }
       }
       if (alive.current && version === generation.current && !controller.signal.aborted) { setPhase('disconnected'); setMessage('Kết nối hiển thị đã ngắt. Kết nối lại để tiếp tục phiên nếu chưa hết hạn.'); }
-    } catch (error) { if (!controller.signal.aborted && alive.current && version === generation.current) { setPhase('disconnected'); setMessage(error.message); } }
+    } catch (error) {
+      if (!controller.signal.aborted && alive.current && version === generation.current) {
+        if (recordingPath && error.status === 409) setBlockingExecutionId(error.details?.blockingExecutionId || '');
+        setPhase('disconnected'); setMessage(error.message);
+      }
+    }
   }
   useEffect(() => {
     alive.current = true; connect();
     return () => { alive.current = false; generation.current++; stream.current?.abort(); control.current?.close(); clearTimeout(timer.current); pending.current = []; };
   }, [executionId, recordingPath]);
 
-  async function finishRecording() {
+  async function completeRecording(action) {
     setFinishing(true);
     phaseRef.current = 'saving';
     try {
@@ -108,11 +124,24 @@ export default function RemoteManualBrowser({ executionId, onEvidence, recording
         await flush();
         if (sending.current) await new Promise(resolve => setTimeout(resolve, 30));
       }
-      const response = await api.post(recordingPath + '/finish', { engine: recordingEngine }, { timeout: 75000 });
-      stream.current?.abort();
-      onRecorded(response.data.data);
+      await action();
     } catch (error) { toast.error(error.message); }
     finally { phaseRef.current = phase; setFinishing(false); }
+  }
+
+  const finishRecording = (url) => completeRecording(async () => {
+    const response = await api.post(recordingPath + '/finish', { engine: recordingEngine, expectedUrl: url }, { timeout: 75000 });
+    stream.current?.abort();
+    onRecorded(response.data.data);
+  });
+
+  async function releaseBlockingSession() {
+    if (!window.confirm('Kết thúc phiên trình duyệt cũ của bạn? Bản ghi và thao tác chưa lưu trong phiên đó sẽ mất.')) return;
+    setFinishing(true);
+    try { await api.post(recordingPath + '/release-blocking-session', { executionId: blockingExecutionId }, { timeout: 75000 }); }
+    catch (error) { toast.error(error.message); return; }
+    finally { setFinishing(false); }
+    connect();
   }
 
   async function endSession() {
@@ -144,6 +173,15 @@ export default function RemoteManualBrowser({ executionId, onEvidence, recording
     if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) { if (action === 'down') input({ type: 'text', text: event.key }); return; }
     input({ type: 'key', event: action, key: event.key === ' ' ? 'Space' : event.key });
   }
+  const showUrlCheck = Boolean(recordingPath && recordingEngine === 'Playwright' && (state.tabs.length <= 1 || state.tabs[0].active));
+  const showAssertionTools = Boolean(recordingPath && recordingEngine === 'Playwright');
+  const canSelectAssertion = phase === 'ready' && !finishing && state.navigation !== 'loading';
+  const selectedTool = assertionTools.find(({ mode }) => mode === state.recordingMode);
+  function chooseAssertion(mode) {
+    setExpectedUrl(null);
+    input({ type: 'recording-mode', mode });
+    canvas.current?.focus({ preventScroll: true });
+  }
   return <section className="flex h-full min-h-0 flex-col bg-slate-950 text-slate-100" aria-label="Trình duyệt Manual từ xa">
     <div className="flex flex-wrap items-center gap-2 border-b border-slate-700 bg-slate-900 p-3">
       <Button variant="outline" size="sm" disabled={phase !== 'ready'} onClick={() => input({ type: 'back' })}>←</Button>
@@ -151,11 +189,57 @@ export default function RemoteManualBrowser({ executionId, onEvidence, recording
       <Button variant="outline" size="sm" disabled={phase !== 'ready'} onClick={() => input({ type: 'reload' })}>Tải lại</Button>
       <form className="min-w-48 flex-1" onSubmit={(event) => { event.preventDefault(); if (!recordingPath) input({ type: 'navigate', url: address }); }}><Input aria-label="URL trình duyệt từ xa" value={address} onChange={(event) => setAddress(event.target.value)} readOnly={Boolean(recordingPath)} disabled={phase !== 'ready'} className="text-slate-900" /></form>
       {recordingPath
-        ? <Button size="sm" disabled={phase !== 'ready' || finishing} onClick={finishRecording}>{finishing ? 'Đang xử lý…' : 'Dừng & lưu bản nháp'}</Button>
+        ? <Button size="sm" disabled={phase !== 'ready' || finishing} onClick={() => finishRecording()}>{finishing ? 'Đang xử lý…' : 'Dừng & lưu bản nháp'}</Button>
         : <Button size="sm" disabled={phase !== 'ready' || capturing} onClick={async () => { setCapturing(true); try { await executionApi.captureManualBrowser(executionId); onEvidence(); toast.success('Đã lưu screenshot vào evidence của Test Execution'); } catch (error) { toast.error(error.message); } finally { setCapturing(false); } }}>Chụp evidence</Button>}
+      {onSuspendRecording && <Button size="sm" variant="outline" disabled={finishing} onClick={() => completeRecording(onSuspendRecording)}>Thu gọn bản ghi</Button>}
       <Button size="sm" variant="outline" disabled={finishing || (!recordingPath && phase === 'ended')} onClick={endSession}>{recordingPath ? 'Hủy bản ghi' : 'Kết thúc phiên'}</Button>
     </div>
-    <div className="flex items-center gap-3 border-b border-slate-800 px-3 py-2 text-xs"><span className="shrink-0">{phase === 'ready' ? '● Đã kết nối' : phase === 'starting' ? 'Đang khởi tạo…' : 'Phiên không kết nối'}</span><span className="truncate" role="status">{message}</span>{['disconnected', 'ended'].includes(phase) && <Button size="sm" onClick={connect}>{phase === 'ended' ? 'Bắt đầu phiên mới' : 'Kết nối lại'}</Button>}</div>
+    {showAssertionTools && <div className="shrink-0 space-y-2 border-b border-violet-800 bg-slate-900 px-3 py-3" aria-label="Thêm lệnh kiểm tra">
+      <div className="flex flex-wrap justify-between gap-2">
+        <h3 className="text-sm font-semibold text-violet-100">Thêm lệnh kiểm tra</h3>
+        {selectedTool && <Button type="button" variant="ghost" size="sm" className="h-auto text-violet-200 hover:bg-slate-800" onClick={() => chooseAssertion('recording')}>Bỏ chọn</Button>}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {assertionTools.map(({ mode, label, matcher, icon: Icon }) => <Button type="button" key={mode} variant="outline"
+          className="h-auto gap-2 border-violet-500/60 bg-slate-800 px-3 py-2 text-left text-white hover:bg-violet-900 aria-pressed:border-violet-300 aria-pressed:bg-violet-700"
+          disabled={!canSelectAssertion || !state.recordingMode} aria-pressed={selectedTool?.mode === mode} onClick={() => chooseAssertion(mode)}>
+          <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-violet-200" />
+          <span className="block leading-5"><span className="block">{label}</span><code className="block text-xs text-violet-200">{matcher}</code></span>
+        </Button>)}
+        {showUrlCheck && <Button type="button" variant="outline"
+          className="h-auto gap-2 border-violet-500/60 bg-slate-800 px-3 py-2 text-left text-white hover:bg-violet-900 aria-expanded:border-violet-300 aria-expanded:bg-violet-700"
+          disabled={!canSelectAssertion || !/^https?:\/\//i.test(address)} aria-expanded={expectedUrl !== null} onClick={() => {
+            if (expectedUrl !== null) return setExpectedUrl(null);
+            if (selectedTool) input({ type: 'recording-mode', mode: 'recording' });
+            const url = new URL(address);
+            setExpectedUrl(url.origin + url.pathname);
+          }}>
+          <Link2 aria-hidden="true" className="h-4 w-4 shrink-0 text-violet-200" />
+          <span className="block leading-5"><span className="block">Ghi kiểm tra URL</span><code className="block text-xs text-violet-200">toHaveURL()</code></span>
+        </Button>}
+      </div>
+      {state.recordingMode
+        ? <p role="status" className="text-xs text-violet-100">{selectedTool ? selectedTool.instruction : 'Chọn loại kiểm tra rồi bấm vào phần tử trên website.'}</p>
+        : phase === 'ready' && <p className="text-xs text-slate-300">Phiên này dùng thanh Playwright nổi. Các nút có nhãn sẽ hoạt động khi bắt đầu bản ghi mới.</p>}
+    </div>}
+    {showUrlCheck && expectedUrl !== null && <form onSubmit={(event) => {
+      event.preventDefault();
+      if (expectedUrl.trim() && phase === 'ready' && !finishing) finishRecording(expectedUrl.trim());
+    }} className="space-y-2 border-b border-violet-700 bg-violet-950/60 p-3">
+      <label className="block text-sm font-semibold" htmlFor="recording-expected-url">URL mong đợi ở bước cuối</label>
+      <p className="text-xs text-slate-200">Đối chiếu với Test Case. Khi lưu bản nháp, Studio sẽ thêm lệnh kiểm tra URL sau thao tác cuối cùng.</p>
+      <div className="flex flex-wrap gap-2">
+        <Input id="recording-expected-url" className="min-w-48 flex-1 text-slate-900" value={expectedUrl} onChange={(event) => setExpectedUrl(event.target.value)} required maxLength={4096} disabled={finishing} />
+        <Button size="sm" type="submit" disabled={phase !== 'ready' || finishing || !expectedUrl.trim()}>Lưu bản nháp kèm kiểm tra URL</Button>
+        <Button size="sm" type="button" variant="outline" disabled={finishing} onClick={() => setExpectedUrl(null)}>Quay lại ghi</Button>
+      </div>
+    </form>}
+    <div className="flex flex-wrap items-center gap-3 border-b border-slate-800 px-3 py-2 text-xs">
+      <span className="shrink-0">{phase === 'ready' ? '● Đã kết nối' : phase === 'starting' ? 'Đang khởi tạo…' : 'Phiên không kết nối'}</span>
+      <span role="status">{message}</span>
+      {blockingExecutionId && <Button size="sm" disabled={finishing} onClick={releaseBlockingSession}>Đóng phiên cũ và kết nối lại</Button>}
+      {['disconnected', 'ended'].includes(phase) && <Button size="sm" variant={blockingExecutionId ? 'outline' : 'default'} disabled={finishing} onClick={connect}>{phase === 'ended' ? 'Bắt đầu phiên mới' : 'Kết nối lại'}</Button>}
+    </div>
     {state.tabs.length > 1 && <Select aria-label="Tab trình duyệt từ xa" className="m-2 max-w-full text-slate-900" value={state.tabs.find((tab) => tab.active)?.id || ''} onChange={(event) => input({ type: 'tab', id: event.target.value })}>{state.tabs.map((tab) => <option value={tab.id} key={tab.id}>{tab.url || 'Tab mới'}</option>)}</Select>}
     <details className="border-b border-slate-800 p-2 text-xs"><summary>Nhập tiếng Việt / dán văn bản</summary><p className="my-2 text-slate-400">Chọn ô trên website trước, rồi gửi văn bản vào ô đó. Nội dung được che để bảo vệ mật khẩu.</p><div className="flex gap-2"><Input aria-label="Văn bản gửi tới website" type="password" autoComplete="off" className="text-slate-900" value={insertText} onChange={(event) => setInsertText(event.target.value)} /><Button size="sm" disabled={!insertText || phase !== 'ready'} onClick={() => { input({ type: 'text', text: insertText.slice(0, 4096) }); setInsertText(''); }}>Gửi văn bản</Button></div></details>
     {dialog && <div role="dialog" aria-label="Hộp thoại website đích" className="space-y-2 bg-slate-800 p-3"><p className="break-words text-sm">{dialog.message}</p>{dialog.type === 'prompt' && <Input aria-label="Trả lời website" value={dialogText} onChange={(event) => setDialogText(event.target.value)} className="text-slate-900" />}<div className="flex gap-2"><Button size="sm" onClick={() => { input({ type: 'dialog', accept: true, text: dialogText }); setDialog(null); }}>Đồng ý</Button><Button size="sm" variant="outline" onClick={() => { input({ type: 'dialog', accept: false }); setDialog(null); }}>Hủy</Button></div></div>}

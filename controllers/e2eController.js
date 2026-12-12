@@ -657,7 +657,7 @@ const confirmTestBasisSelection = async (req, res) => {
   const [requirements, useCases, stories] = await Promise.all([
     Requirement.find({ _id: { $in: requested.requirements }, project: profile.project, status: 'Baselined' }).select('_id'),
     UseCase.find({ _id: { $in: requested.useCases }, project: profile.project, status: 'Approved', origin: { $ne: 'AIProfile' } }).select('_id'),
-    UserStory.find({ _id: { $in: requested.userStories }, project: profile.project, approvalStatus: 'Approved', source: { $ne: 'AI' } }).select('_id'),
+    UserStory.find({ _id: { $in: requested.userStories }, project: profile.project, approvalStatus: 'Approved', status: { $ne: 'Cancelled' }, source: { $ne: 'AI' } }).select('_id'),
   ]);
   if (requirements.length !== requested.requirements.length || useCases.length !== requested.useCases.length || stories.length !== requested.userStories.length) {
     throw new AppError('Một hoặc nhiều Test Basis không thuộc Project, chưa được xác nhận, hoặc là tài liệu AI dẫn xuất.', 409);
@@ -1205,7 +1205,7 @@ const generateCases = async (req, res) => {
   if (!useCase || (userStoryId && !linkedStory)) throw new AppError('Use Case hoặc User Story không tồn tại.', 404);
   await assertProjectAccess(req.user, useCase.project);
   if (useCase.status !== 'Approved') throw new AppError('Use Case phải được xác nhận trước khi thiết kế Test Case.', 409);
-  if (linkedStory && (linkedStory.approvalStatus !== 'Approved' || String(linkedStory.project) !== String(useCase.project))) throw new AppError('User Story liên kết phải được duyệt và thuộc cùng Project.', 409);
+  if (linkedStory && (linkedStory.approvalStatus !== 'Approved' || linkedStory.status === 'Cancelled' || String(linkedStory.project) !== String(useCase.project))) throw new AppError('User Story liên kết phải được duyệt, còn hiệu lực và thuộc cùng Project.', 409);
   if (linkedStory?.e2e?.systemProfile && String(linkedStory.e2e.systemProfile) !== String(useCase.systemProfile._id)) throw new AppError('User Story phải thuộc cùng phạm vi tài liệu với Use Case.', 409);
   if (linkedStory?.e2e?.useCase && String(linkedStory.e2e.useCase) !== String(useCase._id)) throw new AppError('User Story không thuộc Use Case đã chọn.', 409);
   const plan = testPlanId ? await TestPlan.findById(testPlanId) : null;
@@ -1216,7 +1216,7 @@ const generateCases = async (req, res) => {
     priority: useCase.risk,
     acceptanceCriteria: (useCase.postconditions?.length ? useCase.postconditions : useCase.mainFlow || []).map((criteria) => ({ criteria })),
   };
-  const relatedStories = linkedStory ? [linkedStory] : (useCase.userStories || []).filter((item) => item.approvalStatus === 'Approved');
+  const relatedStories = linkedStory ? [linkedStory] : (useCase.userStories || []).filter((item) => item.approvalStatus === 'Approved' && item.status !== 'Cancelled');
   const trace = basisTrace({ primaryType: 'UseCase', primary: useCase, requirements: useCase.requirements || [], stories: relatedStories, useCases: [useCase], profile: useCase.systemProfile });
   const { targetUrl, generationContext } = await resolveGenerationContext({ body: req.body, project: useCase.project, plan });
   const sourceCriteria = (story.acceptanceCriteria || []).map((item) => String(item?.criteria || item || '').trim()).filter(Boolean);
@@ -1248,7 +1248,7 @@ const generateCasesFromStory = async (req, res) => {
   const story = await UserStory.findById(req.params.storyId); const plan = await TestPlan.findById(testPlanId);
   if (!story || !plan) throw new AppError('User Story hoặc Test Plan không tồn tại.', 404);
   await assertProjectAccess(req.user, story.project);
-  if (story.approvalStatus !== 'Approved' || story.businessApprovalStatus !== 'BusinessConfirmed' || story.qaTestabilityStatus !== 'Testable') throw new AppError('User Story cần được Business Owner xác nhận nghiệp vụ và QA xác nhận khả năng kiểm thử trước.', 409);
+  if (story.status === 'Cancelled' || story.approvalStatus !== 'Approved' || story.businessApprovalStatus !== 'BusinessConfirmed' || story.qaTestabilityStatus !== 'Testable') throw new AppError('User Story cần còn hiệu lực, được Business Owner xác nhận nghiệp vụ và QA xác nhận khả năng kiểm thử trước.', 409);
   const profileId = story.e2e?.systemProfile || plan.systemProfile;
   const profile = profileId ? await SystemProfile.findById(profileId) : null;
   if (!profile || String(profile.project) !== String(story.project)) throw new AppError('User Story không thuộc phạm vi tài liệu hợp lệ.', 409);
@@ -1292,7 +1292,7 @@ const generateCasesFromRequirement = async (req, res) => {
   if (!profile || String(profile.project) !== String(requirement.project)) throw new AppError('Requirement không thuộc phạm vi tài liệu hợp lệ.', 409);
   assertDesignPlan(plan, { project: requirement.project, profile: profile._id, requirement: requirement._id });
   const [relatedStories, relatedUseCases] = await Promise.all([
-    UserStory.find({ project: requirement.project, approvalStatus: 'Approved', businessApprovalStatus: 'BusinessConfirmed', qaTestabilityStatus: 'Testable', $or: [{ parentRequirements: requirement._id }, { 'e2e.requirements': requirement._id }] }).lean(),
+    UserStory.find({ project: requirement.project, approvalStatus: 'Approved', status: { $ne: 'Cancelled' }, businessApprovalStatus: 'BusinessConfirmed', qaTestabilityStatus: 'Testable', $or: [{ parentRequirements: requirement._id }, { 'e2e.requirements': requirement._id }] }).lean(),
     UseCase.find({ project: requirement.project, status: 'Approved', requirements: requirement._id }).lean(),
   ]);
   const trace = basisTrace({ primaryType: 'Requirement', primary: requirement, requirements: [requirement], stories: relatedStories, useCases: relatedUseCases, profile });

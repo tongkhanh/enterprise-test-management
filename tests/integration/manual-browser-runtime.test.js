@@ -111,6 +111,15 @@ test('Codegen streams typed test data before saving and restores the preview on 
   assert.equal(await page.locator('input').inputValue(), 'sample-private-value');
   const filled = await previewUntil(/sample-private-value/);
   assert.match(filled, /page\.goto/);
+  await input([{ type: 'recording-mode', mode: 'assertingValue' }]);
+  await page.waitForFunction(async () => (await window.__pw_recorderState()).mode === 'assertingValue');
+  await input(click(110));
+  await previewUntil(/\.toHaveValue\(/);
+  await input([{ type: 'recording-mode', mode: 'assertingVisibility' }]);
+  await page.waitForFunction(async () => (await window.__pw_recorderState()).mode === 'assertingVisibility');
+  await input(click(170));
+  await previewUntil(/\.toBeVisible\(/);
+  await page.waitForFunction(async () => (await window.__pw_recorderState()).mode === 'recording');
   const loginClick = /Login.*\.click\(/;
   assert.doesNotMatch(filled, loginClick);
   await input(click(170));

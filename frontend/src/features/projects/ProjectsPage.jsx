@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Archive, Building2, CalendarDays, Check, Clipboard, Loader2,
@@ -46,7 +46,12 @@ export default function ProjectsPage() {
   // account's empty Project/Workspace cache after accepting an invitation.
   const projectsQuery = useQuery({ queryKey: ['projects', user?._id], queryFn: workspaceApi.projects, enabled: Boolean(user) })
   const workspacesQuery = useQuery({ queryKey: ['workspaces', user?._id], queryFn: workspaceApi.workspaces, enabled: Boolean(user) })
-  const teamsQuery = useQuery({ queryKey: ['teams'], queryFn: () => workspaceApi.teams() })
+  const inviteProjectId = inviteProject?._id
+  const teamsQuery = useQuery({
+    queryKey: ['workspace-teams', 'invitation', user?._id, inviteProjectId],
+    queryFn: () => workspaceApi.invitationTeams(inviteProjectId),
+    enabled: Boolean(inviteProjectId),
+  })
   const invitationsQuery = useQuery({
     queryKey: ['project-invitations', inviteProject?._id],
     queryFn: () => workspaceApi.invitations(inviteProject._id),
@@ -181,7 +186,21 @@ export default function ProjectsPage() {
     <Dialog open={Boolean(editProject)} onOpenChange={(value) => !value && setEditProject(null)} title="Cài đặt Project" description={editProject ? `${editProject.key} · ${editProject.name}` : ''}>{editProject && <div className="space-y-4"><div className="grid gap-4 sm:grid-cols-[1fr_140px]"><Field label="Tên Project" required><Input value={editProject.name || ''} onChange={(event) => setEditProject({ ...editProject, name: event.target.value })} /></Field><Field label="Trạng thái"><Select value={editProject.status || 'Active'} onChange={(event) => setEditProject({ ...editProject, status: event.target.value })}>{['Active', 'Completed', 'Archived'].map((status) => <option key={status}>{status}</option>)}</Select></Field></div><Field label="Mô tả"><Textarea rows={3} value={editProject.description || ''} onChange={(event) => setEditProject({ ...editProject, description: event.target.value })} /></Field><div className="grid gap-4 sm:grid-cols-2"><Field label="Ngày bắt đầu"><Input type="date" value={editProject.startDate || ''} onChange={(event) => setEditProject({ ...editProject, startDate: event.target.value })} /></Field><Field label="Ngày mục tiêu"><Input type="date" value={editProject.endDate || ''} onChange={(event) => setEditProject({ ...editProject, endDate: event.target.value })} /></Field></div><div className="flex justify-end gap-2 border-t pt-4 dark:border-slate-800"><Button variant="outline" onClick={() => setEditProject(null)}>Hủy</Button><Button disabled={updateProject.isPending || !editProject.name?.trim()} onClick={() => updateProject.mutate({ id: editProject._id, body: { name: editProject.name, description: editProject.description, status: editProject.status, startDate: editProject.startDate || null, endDate: editProject.endDate || null } })}>{updateProject.isPending && <Loader2 className="h-4 w-4 animate-spin" />}Lưu thay đổi</Button></div></div>}</Dialog>
 
     <Dialog open={Boolean(inviteProject)} onOpenChange={(open) => !open && setInviteProject(null)} title={`Mời thành viên vào ${inviteProject?.name || ''}`} description="Thành viên nhận liên kết một lần và được gán đúng vai trò trong Project.">
-      <div className="space-y-5"><div className="grid gap-4 sm:grid-cols-2"><Field label="Email" required><Input type="email" value={inviteForm.email} onChange={(event) => setInviteForm({ ...inviteForm, email: event.target.value })} placeholder="tester@company.com" /></Field><Field label="Vai trò trong Project" required><Select value={inviteForm.role} onChange={(event) => setInviteForm({ ...inviteForm, role: event.target.value })}>{['Business_Owner', 'QA'].map((role) => <option key={role} value={role}>{roleLabel(role)}</option>)}</Select></Field></div><Field label="Team (không bắt buộc)"><Select value={inviteForm.team} onChange={(event) => setInviteForm({ ...inviteForm, team: event.target.value })}><option value="">Chưa gán Team</option>{teamsQuery.data?.filter((team) => team.project?._id === inviteProject?._id || team.projects?.some((project) => (project._id || project) === inviteProject?._id)).map((team) => <option key={team._id} value={team._id}>{team.name}</option>)}</Select></Field>
+      <div className="space-y-5"><div className="grid gap-4 sm:grid-cols-2"><Field label="Email" required><Input type="email" value={inviteForm.email} onChange={(event) => setInviteForm({ ...inviteForm, email: event.target.value })} placeholder="tester@company.com" /></Field><Field label="Vai trò trong Project" required><Select value={inviteForm.role} onChange={(event) => setInviteForm({ ...inviteForm, role: event.target.value })}>{['Business_Owner', 'QA'].map((role) => <option key={role} value={role}>{roleLabel(role)}</option>)}</Select></Field></div><div className="space-y-2">
+          <Field label="Team (không bắt buộc)">
+            <Select value={inviteForm.team} disabled={teamsQuery.isPending} onChange={(event) => setInviteForm({ ...inviteForm, team: event.target.value })}>
+              <option value="">{teamsQuery.isPending ? 'Đang tải Team…' : 'Chưa gán Team'}</option>
+              {teamsQuery.data?.map((team) => <option key={team._id} value={team._id}>{team.name}</option>)}
+            </Select>
+          </Field>
+          {teamsQuery.isError && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">
+            Không tải được danh sách Team. <button type="button" className="font-semibold underline" onClick={() => teamsQuery.refetch()}>Thử lại</button>
+          </p>}
+          {teamsQuery.isSuccess && !teamsQuery.data.length && <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950/40 dark:text-amber-200">
+            <p>Project {inviteProject?.name} chưa có Team đang hoạt động được liên kết. Mở Team bạn đã tạo và chọn Project này trong mục <strong>Project liên kết</strong>.</p>
+            <Link to="/teams" className="mt-1 inline-block font-semibold underline">Mở Teams &amp; Members</Link>
+          </div>}
+        </div>
         {inviteUrl && <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 dark:border-emerald-900 dark:bg-emerald-950/30"><div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300"><Check className="h-4 w-4" />Lời mời đã sẵn sàng</div><div className="mt-2 flex gap-2"><Input readOnly value={inviteUrl} className="h-9 bg-white text-[11px]" /><Button type="button" size="sm" variant="outline" onClick={() => { navigator.clipboard.writeText(inviteUrl); toast.success('Đã sao chép liên kết') }}><Clipboard className="h-3.5 w-3.5" /></Button></div></div>}
         <div className="flex justify-end"><Button disabled={sendInvite.isPending || !inviteForm.email} onClick={() => sendInvite.mutate()}>{sendInvite.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <MailPlus className="h-4 w-4" />}Gửi lời mời</Button></div>
         <div className="border-t pt-4 dark:border-slate-800"><h3 className="text-xs font-semibold">Lời mời gần đây</h3><div className="mt-2 max-h-48 space-y-2 overflow-auto">{invitationsQuery.data?.slice(0, 5).map((invitation) => <div key={invitation._id} className="flex items-center justify-between gap-3 rounded-lg bg-slate-50 p-2.5 dark:bg-slate-900"><div className="min-w-0 flex-1"><p className="truncate text-xs font-medium">{invitation.email}</p><p className="mt-0.5 text-[10px] text-slate-400">{roleLabel(invitation.role)} · {formatDate(invitation.createdAt)}</p></div><Badge tone={invitation.status === 'Accepted' ? 'green' : invitation.status === 'Pending' ? 'amber' : 'slate'}>{invitation.status}</Badge>{['Pending', 'Expired'].includes(invitation.status) && <Button size="sm" variant="ghost" disabled={resendInvite.isPending} onClick={() => resendInvite.mutate(invitation._id)}><RotateCw className="h-3 w-3" />Gửi lại</Button>}</div>)}{!invitationsQuery.isLoading && !invitationsQuery.data?.length && <p className="py-3 text-center text-xs text-slate-400">Chưa có lời mời.</p>}</div></div>

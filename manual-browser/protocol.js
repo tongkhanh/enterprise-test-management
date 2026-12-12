@@ -13,7 +13,9 @@ function verifyRequest(token, { method, path, body }, secret) {
   return { userId: claims.sub, executionId: claims.executionId };
 }
 
-function validateInput(events) {
+const recorderModes = new Set(['recording', 'assertingVisibility', 'assertingText', 'assertingValue', 'assertingSnapshot']);
+
+function validateInput(events, { recording = false } = {}) {
   if (!Array.isArray(events) || !events.length || events.length > 32) throw new Error('Gói thao tác không hợp lệ.');
   for (const event of events) {
     if (!event || typeof event !== 'object') throw new Error('Thao tác không hợp lệ.');
@@ -38,6 +40,9 @@ function validateInput(events) {
         break;
       case 'dialog':
         if (typeof event.accept !== 'boolean' || (event.text !== undefined && (typeof event.text !== 'string' || event.text.length > 4096))) throw new Error('Dialog không hợp lệ.');
+        break;
+      case 'recording-mode':
+        if (!recording || !recorderModes.has(event.mode)) throw new Error('Chế độ ghi kiểm tra không hợp lệ.');
         break;
       case 'back': case 'forward': case 'reload': case 'release': break;
       default: throw new Error('Thao tác không được hỗ trợ.');

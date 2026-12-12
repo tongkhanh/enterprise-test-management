@@ -1,6 +1,9 @@
 const router = require('express').Router(); const c = require('../controllers/agileIssueController'); const { protect } = require('../middleware/auth'); const { authorize } = require('../middleware/rbac'); const { asyncHandler, auditLog } = require('../middleware/error');
 const planning = require('../controllers/cyclePlanningController');
 router.get('/cycle-planning', protect, authorize('project:read'), asyncHandler(planning.list));
+router.get('/cycle-planning/proposals', protect, authorize('project:read'), asyncHandler(planning.listProposals));
+router.get('/cycle-planning/proposals/:id', protect, authorize('project:read'), asyncHandler(planning.getProposal));
+router.get('/cycle-planning/applied-history', protect, authorize('project:read'), asyncHandler(planning.listAppliedHistory));
 router.post('/cycle-planning/suggest', protect, authorize('execution:execute', 'execution:manage'), asyncHandler(planning.suggest));
 router.post('/cycle-planning/apply', protect, authorize('agile:manage', 'execution:manage'), asyncHandler(planning.apply));
 router.post('/cycle-planning/roadmap/suggest', protect, authorize('execution:execute', 'execution:manage'), asyncHandler(planning.suggestRoadmap));

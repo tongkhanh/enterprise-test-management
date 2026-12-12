@@ -13,6 +13,7 @@ router.post(recordingPath, recordingAccess, asyncHandler(recording.start));
 router.post(recordingPath + '/input', recordingAccess, asyncHandler(recording.input));
 router.get(recordingPath + '/stream', recordingAccess, asyncHandler(recording.stream));
 router.delete(recordingPath, recordingAccess, asyncHandler(recording.cancel));
+router.post(recordingPath + '/release-blocking-session', recordingAccess, asyncHandler(recording.releaseBlockingSession));
 router.post(recordingPath + '/finish', recordingAccess, asyncHandler(recording.finish));
 router.post('/automation-scripts/:id/review-coverage', recordingAccess, asyncHandler(recording.reviewCoverage));
 router.get('/automation-lab/docker-status', authorize('execution:execute', 'execution:manage'), asyncHandler(c.status));

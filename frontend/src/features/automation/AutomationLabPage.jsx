@@ -1,13 +1,14 @@
 /* eslint-disable react-hooks/set-state-in-effect */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, Bot, Box, Check, CircleStop, CloudCog, Code2, Copy, Download, Github, Globe2, Pencil, Play, Rocket, Server, Settings2, ShieldCheck, Workflow, X } from 'lucide-react'
+import { Activity, Bot, Box, Check, ChevronDown, CircleAlert, CircleStop, ClipboardList, CloudCog, Code2, Copy, Download, LockKeyhole, Pencil, Play, Rocket, Server, Settings2, ShieldCheck, Workflow, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Link, useSearchParams } from 'react-router-dom'
 import { automationLabApi, executionApi, testCaseApi, workspaceApi } from '@/api/client'
 import { Badge, Button, Card, Input, Select } from '@/components/ui'
 import { EmptyState, SectionTitle } from '@/components/common/PageKit'
+import { useAuthStore } from '@/store/authStore'
 import AutomationLiveView from '@/features/e2e/AutomationLiveView'
 import RemoteManualBrowser from '@/features/e2e/RemoteManualBrowser'
 import ScriptCoverageReview from './ScriptCoverageReview'
@@ -57,8 +58,188 @@ function saveBlob(response, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+function readRecording(key) {
+  if (!key) return null
+  try {
+    const recording = JSON.parse(localStorage.getItem(key))
+    return recording?.path?.startsWith('/automation-recordings/') && engines.includes(recording.engine) && recording.project ? recording : null
+  } catch { return null }
+}
+
+function RecordingCaseGuide({ testCase, pending, onRetry, expanded, onToggle, contentId }) {
+  const steps = [...(testCase?.testSteps || [])].sort((a, b) => a.stepNumber - b.stepNumber)
+
+  return <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-violet-800/70 bg-slate-900 text-slate-50">
+    <button type="button" aria-expanded={expanded} aria-controls={contentId} onClick={onToggle} className="flex shrink-0 items-center gap-2 bg-violet-500/10 px-4 py-2.5 text-left text-base font-semibold hover:bg-violet-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-violet-400">
+      <ClipboardList aria-hidden="true" className="h-5 w-5 text-violet-300" />
+      Các bước kiểm thử
+      {Array.isArray(testCase?.testSteps) && <span className="rounded-full bg-violet-400/15 px-2 py-0.5 text-xs text-violet-200">{steps.length} bước</span>}
+      <ChevronDown aria-hidden="true" className={`ml-auto h-4 w-4 text-violet-200 ${expanded ? 'rotate-180' : ''}`} />
+    </button>
+    <div id={contentId} hidden={!expanded} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain border-t border-slate-700 p-4 text-base leading-relaxed focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-violet-400" tabIndex={0} role="region" aria-label="Nội dung các bước kiểm thử">
+      {pending && <p role="status" className="text-slate-300">Đang tải các bước kiểm thử…</p>}
+      {!pending && !Array.isArray(testCase?.testSteps) && <div className="flex flex-wrap items-center gap-2 text-amber-200">
+        <p>Chưa tải được các bước của Test Case này.</p>
+        <button type="button" onClick={onRetry} className="rounded border border-amber-500/60 px-2 py-1 font-semibold hover:bg-amber-500/15">Tải lại các bước</button>
+      </div>}
+      {testCase?.preconditions && <div className="rounded-lg border border-slate-700 bg-slate-800/60 p-3">
+        <p className="text-sm font-semibold text-violet-200">Chuẩn bị trước khi test</p>
+        <p className="mt-1 whitespace-pre-wrap break-words">{testCase.preconditions}</p>
+      </div>}
+      {Array.isArray(testCase?.testSteps) && !steps.length && <p className="text-slate-300">Test Case này chưa có bước kiểm thử.</p>}
+      <ol className="space-y-3">
+        {steps.map((step, index) => <li key={index} className="rounded-lg border border-slate-700 bg-slate-800/55 p-3">
+          <p className="text-sm font-bold text-violet-200">Bước {step.stepNumber || index + 1}</p>
+          <p className="mt-1 whitespace-pre-wrap break-words font-medium text-white">{step.action}</p>
+          {step.testData && <div className="mt-2 text-slate-200">
+            <p className="text-sm font-semibold text-slate-300">Dữ liệu kiểm thử</p>
+            <p className="whitespace-pre-wrap break-words">{step.testData}</p>
+          </div>}
+          {step.expectedResult && <div className="mt-3 rounded-md border-l-2 border-emerald-400 bg-emerald-400/10 px-3 py-2 text-emerald-50">
+            <p className="text-sm font-semibold text-emerald-200">Kết quả mong đợi</p>
+            <p className="mt-0.5 whitespace-pre-wrap break-words">{step.expectedResult}</p>
+          </div>}
+        </li>)}
+      </ol>
+    </div>
+  </section>
+}
+
+const minRecordingGuideSize = 20
+const maxRecordingGuideSize = 80
+
+function RecordingSidePanels({ testCase, pending, onRetry, code }) {
+  const contentId = useId()
+  const [expanded, setExpanded] = useState(true)
+  const [guideSize, setGuideSize] = useState(50)
+  const dragStart = useRef(null)
+  const resizeGuide = (size) => setGuideSize(Math.min(maxRecordingGuideSize, Math.max(minRecordingGuideSize, Math.round(size))))
+
+  return <div className="grid min-h-0 min-w-0" style={{
+    gridTemplateRows: expanded ? `minmax(0, ${guideSize}fr) 24px minmax(0, ${100 - guideSize}fr)` : 'auto minmax(0, 1fr)',
+  }}>
+    <RecordingCaseGuide testCase={testCase} pending={pending} onRetry={onRetry} expanded={expanded} onToggle={() => setExpanded(!expanded)} contentId={contentId} />
+    {expanded && <div
+      role="separator"
+      tabIndex={0}
+      aria-label="Điều chỉnh chiều cao khung Test Case và mã Playwright"
+      aria-orientation="horizontal"
+      aria-controls={contentId}
+      aria-valuemin={minRecordingGuideSize}
+      aria-valuemax={maxRecordingGuideSize}
+      aria-valuenow={guideSize}
+      aria-valuetext={`Khung Test Case chiếm ${guideSize}%`}
+      className="flex touch-none cursor-row-resize select-none items-center justify-center gap-2 rounded text-xs font-medium text-violet-200 hover:bg-violet-500/20 focus-visible:bg-violet-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-violet-400 active:bg-violet-500/30"
+      onPointerDown={(event) => {
+        if (event.button !== 0 || !event.isPrimary) return
+        const handle = event.currentTarget
+        const availableHeight = handle.parentElement.clientHeight - handle.offsetHeight
+        if (availableHeight <= 0) return
+        handle.setPointerCapture(event.pointerId)
+        dragStart.current = { y: event.clientY, size: guideSize, availableHeight }
+      }}
+      onPointerMove={(event) => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId) || !dragStart.current) return
+        const { y, size, availableHeight } = dragStart.current
+        resizeGuide(size + ((event.clientY - y) / availableHeight) * 100)
+      }}
+      onLostPointerCapture={() => { dragStart.current = null }}
+      onKeyDown={(event) => {
+        const sizes = { ArrowUp: guideSize - 5, ArrowDown: guideSize + 5, Home: minRecordingGuideSize, End: maxRecordingGuideSize }
+        if (!Object.hasOwn(sizes, event.key)) return
+        event.preventDefault()
+        resizeGuide(sizes[event.key])
+      }}
+    >
+      <span aria-hidden="true" className="h-1 w-7 rounded-full bg-violet-400" />
+      <span aria-hidden="true">Kéo để đổi chiều cao</span>
+    </div>}
+    <div className={`min-h-0 ${expanded ? '' : 'mt-2'}`}>
+      <AutomationCodeEditor readOnly script={{
+        filename: 'recording.spec.ts',
+        engine: 'Playwright',
+        code: code || '// Mã Playwright sẽ xuất hiện khi bạn thao tác trên website.',
+      }} />
+    </div>
+  </div>
+}
+
+function ScriptValidationSummary({ script, dirty }) {
+  const issues = dirty ? [] : script.validation || []
+  const errors = issues.filter(({ level }) => level === 'error')
+  const warnings = issues.filter(({ level }) => level !== 'error')
+  const inputs = [...new Set(String(script.code || '').match(/CODEGEN_INPUT_\d+/g) || [])]
+  const valid = ['Validated', 'Approved'].includes(script.status)
+
+  return <div className="space-y-2">
+    {errors.length > 0 ? (
+      <section aria-label="Lỗi chặn Validate" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-rose-950 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-100">
+        <h4 className="flex items-center gap-2 text-sm font-bold"><CircleAlert aria-hidden="true" className="h-4 w-4 shrink-0" />{errors.length} lỗi chặn Validate <span className="font-medium">· Bắt buộc sửa</span></h4>
+        <ul className="mt-1 list-disc space-y-1 pl-6 text-sm">
+          {errors.map(({ line, message }, index) => <li key={index} className="break-words">{line && <strong>Dòng {line} · </strong>}{message}</li>)}
+        </ul>
+      </section>
+    ) : <p role="status" className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-sm font-bold ${valid && !dirty ? 'border-emerald-200 bg-emerald-100 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100' : 'border-amber-200 bg-amber-100 text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100'}`}>
+      {valid && !dirty ? <Check aria-hidden="true" className="h-4 w-4 shrink-0" /> : <CircleAlert aria-hidden="true" className="h-4 w-4 shrink-0" />}
+      {dirty ? 'Có thay đổi chưa Validate' : valid ? 'Đã qua Validate' : 'Chưa qua Validate · Bấm Lưu & Validate'}
+    </p>}
+    {inputs.length > 0 && <section aria-label="Thiết lập để chạy" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
+      <h4 className="flex items-center gap-2 font-semibold"><LockKeyhole aria-hidden="true" className="h-4 w-4" />Secret cần khai báo để chạy</h4>
+      {inputs.map((input) => <code key={input} className="rounded bg-amber-100 px-1.5 py-0.5 text-xs dark:bg-amber-900">{input}</code>)}
+    </section>}
+    {warnings.length > 0 && <details className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm text-indigo-950 dark:border-indigo-800 dark:bg-indigo-950 dark:text-indigo-100">
+      <summary className="cursor-pointer font-medium">{warnings.length} khuyến nghị từ Validate</summary>
+      <ul className="mt-2 list-disc space-y-1 pl-5 text-slate-600 dark:text-slate-300">
+        {warnings.map(({ line, message }, index) => <li key={index} className="break-words">{line && <strong>Dòng {line} · </strong>}{message}</li>)}
+      </ul>
+    </details>}
+  </div>
+}
+
+function ScriptPreviewWorkspace({ script, testCase, dirty, onValidate, onChange }) {
+  const [activeView, setActiveView] = useState('code')
+  const workspaceId = useId()
+  const canReview = engines.includes(script.engine)
+  const reviewOpen = canReview && activeView === 'review'
+  const views = [
+    { id: 'code', label: 'Mã script', icon: Code2 },
+    { id: 'review', label: 'Gợi ý từ AI', icon: Bot },
+  ]
+
+  return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    {canReview && <div role="tablist" aria-label="Chế độ xem Test Script" className="flex shrink-0 flex-wrap gap-2 border-b border-indigo-200 bg-indigo-100/80 px-4 py-2.5 dark:border-indigo-800 dark:bg-indigo-950"
+      onKeyDown={(event) => {
+        const nextViews = { ArrowLeft: activeView === 'code' ? 'review' : 'code', ArrowRight: activeView === 'code' ? 'review' : 'code', Home: 'code', End: 'review' }
+        if (!Object.hasOwn(nextViews, event.key)) return
+        event.preventDefault()
+        const nextView = nextViews[event.key]
+        setActiveView(nextView)
+        document.getElementById(`${workspaceId}-${nextView}-tab`)?.focus()
+      }}>
+      {views.map(({ id, label, icon: Icon }) => <Button key={id} id={`${workspaceId}-${id}-tab`} type="button" role="tab" size="sm"
+        variant={activeView === id ? 'default' : 'outline'} aria-selected={activeView === id} aria-controls={`${workspaceId}-${id}-panel`}
+        className={activeView === id ? 'bg-violet-700 text-white hover:bg-violet-800' : 'border-indigo-300 bg-indigo-100 text-indigo-950 hover:bg-indigo-200 dark:border-indigo-700 dark:bg-indigo-900 dark:text-indigo-100'}
+        tabIndex={activeView === id ? 0 : -1} onClick={() => setActiveView(id)}>
+        <Icon aria-hidden="true" className="h-4 w-4" />{label}
+      </Button>)}
+    </div>}
+    {canReview && <div id={`${workspaceId}-review-panel`} role="tabpanel" aria-labelledby={`${workspaceId}-review-tab`}
+      hidden={!reviewOpen} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-indigo-50/75 p-4 dark:bg-slate-900/50">
+      <ScriptCoverageReview key={script._id + ':' + (script.codeHash || '')}
+        revision={script._id} dirty={dirty}
+        testCase={testCase || script.testCase} testCaseId={script.testCase?._id || script.testCase} />
+    </div>}
+    <div id={`${workspaceId}-code-panel`} role={canReview ? 'tabpanel' : undefined} aria-labelledby={canReview ? `${workspaceId}-code-tab` : undefined}
+      hidden={reviewOpen} className="min-h-0 min-w-0 flex-1 p-4">
+      <AutomationCodeEditor script={script} issues={dirty ? [] : script.validation} onValidate={onValidate} onChange={onChange} stretch wordWrapControl />
+    </div>
+  </div>
+}
+
 export default function AutomationLabPage({ embedded = false, initialProject = '', onEnvironmentReady }) {
   const qc = useQueryClient()
+  const userId = useAuthStore((state) => state.user?._id)
+  const recordingKey = userId ? `etms-active-recording:${userId}` : ''
   const [search, setSearch] = useSearchParams()
   const returnProfile = search.get('returnProfile') || ''
   const returnRun = search.get('run') || ''
@@ -66,11 +247,18 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
   const linkedProject = search.get('project') || ''
   const e2eEnvironmentUrl = (projectId, environmentId) => { const params = new URLSearchParams({ project: projectId, environment: environmentId, step: 'runtime' }); if (returnProfile) params.set('profile', returnProfile); if (returnRun) params.set('run', returnRun); return `/test-execution?${params}` }
   const [project, setProject] = useState(initialProject)
-  const [kind, setKind] = useState('StaticUrl')
-  const [environment, setEnvironment] = useState({ name: '', stage: 'Staging', targetUrl: '', healthCheckPath: '', healthExpectedStatus: 200, healthExpectedText: '', integration: '', repository: '', ref: '', commitSha: '', pullRequest: '', runtimeFile: 'Dockerfile', containerPort: 3000, expiresInHours: 8, autoRetest: false })
+  const [environment, setEnvironment] = useState({ name: '', stage: 'Staging', targetUrl: '', healthCheckPath: '', healthExpectedStatus: 200, healthExpectedText: '' })
   const [scriptForm, setScriptForm] = useState({ testCase: search.get('testCase') || '', engine: 'Playwright', environment: '' })
-  const [recordingPath, setRecordingPath] = useState('')
+  const [savedRecording, setSavedRecording] = useState(() => readRecording(recordingKey))
+  const [openRecording, setOpenRecording] = useState(null)
   const [recordingCode, setRecordingCode] = useState('')
+  useEffect(() => {
+    setSavedRecording(readRecording(recordingKey))
+    setOpenRecording(null)
+    const sync = (event) => { if (event.key === recordingKey || event.key === null) setSavedRecording(readRecording(recordingKey)) }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [recordingKey])
   const [selectedCases, setSelectedCases] = useState([])
   const [suiteSelection, setSelectedSuite] = useState('')
   const appliedRequestedCase = useRef(null)
@@ -87,11 +275,30 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
   const [editingEnv, setEditingEnv] = useState(null)
   const [secret, setSecret] = useState({ name: '', value: '' })
   const [createdEnvironment, setCreatedEnvironment] = useState(null)
-  const [repoSearch, setRepoSearch] = useState('')
-  const [repoVisibility, setRepoVisibility] = useState('all')
-  const [repoPage, setRepoPage] = useState(1)
   const projects = useQuery({ queryKey: ['projects'], queryFn: workspaceApi.projects })
   const activeProject = project || search.get('project') || projects.data?.[0]?._id || ''
+  const closeRecording = () => {
+    try {
+      if (recordingKey && readRecording(recordingKey)?.path === openRecording.path) localStorage.removeItem(recordingKey)
+    } catch { /* The session can still be closed if browser storage is unavailable. */ }
+    setSavedRecording((current) => current?.path === openRecording.path ? null : current)
+    setOpenRecording(null)
+  }
+  const showRecording = () => {
+    if (editorDirty && !window.confirm('Bỏ các thay đổi chưa Validate?')) return
+    const existing = readRecording(recordingKey) || savedRecording
+    if (existing && existing.project !== activeProject) return
+    const recording = existing || {
+      project: activeProject,
+      engine: scriptForm.engine,
+      path: `/automation-recordings/${selectedCases[0]}/${generationEnvironment._id}/${crypto.randomUUID()}`,
+    }
+    try { if (recordingKey) localStorage.setItem(recordingKey, JSON.stringify(recording)) }
+    catch { /* Keep the session available in this tab when storage is unavailable. */ }
+    setSavedRecording(recording)
+    setRecordingCode('')
+    setOpenRecording(recording)
+  }
   const requestedSection = search.get('section')
   const activeSection = embedded ? 'environment' : labSections.some((item) => item.id === requestedSection) ? requestedSection : search.get('job') ? 'runs' : search.get('testCase') ? 'scripts' : 'environment'
   const setSection = (section) => {
@@ -105,20 +312,6 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
   const activeProjectData = (projects.data || []).find((item) => item._id === activeProject)
   const canManage = ['Owner', 'QA_Manager'].includes(activeProjectData?.currentRole)
   useEffect(() => { autoSelectedCase.current = null; setSelectedCases([]); setSelectedSuite(''); setScriptForm((current) => ({ ...current, environment: '' })); setBatchOptions({ browsers: ['chromium'] }) }, [activeProject, returnRun])
-  const integrations = useQuery({ queryKey: ['integrations', activeProject], queryFn: () => workspaceApi.integrations(activeProject), enabled: Boolean(activeProject) })
-  const githubConnections = useMemo(() => (integrations.data || []).filter((x) => x.provider === 'GitHub'), [integrations.data])
-  const github = useMemo(() => githubConnections.filter((x) => x.status === 'Connected'), [githubConnections])
-  const repos = useQuery({ queryKey: ['github-repos', environment.integration, repoPage], queryFn: () => automationLabApi.githubRepos(environment.integration, { page: repoPage, perPage: 24 }), enabled: Boolean(environment.integration) })
-  const repoItems = useMemo(() => repos.data?.items || [], [repos.data?.items])
-  const filteredRepos = useMemo(() => repoItems.filter((item) => (repoVisibility === 'all' || (repoVisibility === 'private' ? item.private : !item.private)) && item.fullName.toLowerCase().includes(repoSearch.trim().toLowerCase())), [repoItems, repoSearch, repoVisibility])
-  const repo = repoItems.find((x) => x.fullName === environment.repository)
-  const branches = useQuery({ queryKey: ['github-branches', environment.integration, environment.repository], queryFn: () => { const [owner, name] = environment.repository.split('/'); return automationLabApi.githubBranches(environment.integration, owner, name) }, enabled: Boolean(environment.integration && environment.repository) })
-  const commits = useQuery({ queryKey: ['github-commits', environment.integration, environment.repository, environment.ref], queryFn: () => { const [owner, name] = environment.repository.split('/'); return automationLabApi.githubCommits(environment.integration, owner, name, environment.ref) }, enabled: Boolean(environment.integration && environment.repository && environment.ref) })
-  const runtimeFiles = useQuery({ queryKey: ['github-runtime-files', environment.integration, environment.repository, environment.ref], queryFn: () => { const [owner, name] = environment.repository.split('/'); return automationLabApi.githubRuntimeFiles(environment.integration, owner, name, environment.ref) }, enabled: Boolean(environment.integration && environment.repository && environment.ref) })
-  const runtimeOptions = useMemo(() => runtimeFiles.data || [], [runtimeFiles.data])
-  const hasRunnableRuntime = runtimeOptions.some((item) => item.path === environment.runtimeFile)
-  const usesGeneratedRuntime = environment.runtimeFile === 'ETMS.generated.Node.Dockerfile'
-  const docker = useQuery({ queryKey: ['docker-status'], queryFn: automationLabApi.dockerStatus })
   const envs = useQuery({ queryKey: ['test-environments', activeProject], queryFn: () => automationLabApi.environments(activeProject), enabled: Boolean(activeProject), refetchInterval: (q) => selectedEnv || q.state.data?.some((x) => x.status === 'Provisioning') ? 2000 : false })
   const readyEnvironments = useMemo(() => (envs.data || []).filter((item) => item.status === 'Ready' && item.targetUrl), [envs.data])
   const requestedReadyEnvironment = activeProject === linkedProject
@@ -140,6 +333,15 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
   const scripts = useQuery({ queryKey: ['automation-scripts', activeProject], queryFn: () => automationLabApi.scripts(activeProject), enabled: Boolean(activeProject) })
   const scriptGroups = useMemo(() => groupScriptRevisions(scripts.data || []), [scripts.data])
   const caseSource = returnRun ? (linkedRun.data?.executions || []).map((item) => item.testCase) : (cases.data || [])
+  const recordingCaseId = openRecording?.project === activeProject ? openRecording.path.split('/')[2] : ''
+  const recordingCaseSummary = recordingCaseId ? caseSource.find((item) => String(item?._id) === recordingCaseId) : null
+  const recordingCaseDetails = useQuery({
+    queryKey: ['recording-test-case', activeProject, recordingCaseId],
+    queryFn: () => testCaseApi.get(recordingCaseId),
+    enabled: Boolean(recordingCaseId) && !Array.isArray(recordingCaseSummary?.testSteps),
+    retry: false,
+  })
+  const recordingCase = recordingCaseDetails.data || recordingCaseSummary
   const suiteId = (item) => String(item?.testSuite?._id || item?.testSuite || '')
   const suites = [...new Map(caseSource.filter((item) => suiteId(item)).map((item) => [suiteId(item), item.testSuite?.name || suiteId(item)])).entries()]
   const selectedSuite = effectiveScriptSuite(suites, suiteSelection)
@@ -179,7 +381,6 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
   const previewRunnable = preview && [preview, ...(scriptGroups.get(`${preview.testCase?._id || preview.testCase}:${preview.engine}`)?.approved || [])]
     .filter((item) => item.status === 'Approved' && !item.scenarioIssues?.length && scriptMatchesCase(item, item.testCase?.status ? item.testCase : previewCase) && scriptMatchesEnvironment(item, runTargetUrl))
     .sort((a, b) => (b.revision || 1) - (a.revision || 1))[0]
-  const previewReadiness = preview ? scriptReadiness({ ...preview, testCase: previewCase || preview.testCase }) : null
   const job = useQuery({ queryKey: ['automation-job', jobMode, jobId], queryFn: () => jobMode === 'multi' ? automationLabApi.run(jobId) : automationLabApi.job(jobId), enabled: Boolean(jobId), refetchInterval: (q) => ['Queued', 'Preparing', 'Running', 'Collecting'].includes(q.state.data?.status) ? 1500 : false })
   const runs = useQuery({ queryKey: ['automation-runs', activeProject], queryFn: () => automationLabApi.runs(activeProject), enabled: Boolean(activeProject), refetchInterval: (query) => query.state.data?.some((run) => ['Queued', 'Preparing', 'Running', 'Collecting'].includes(run.status)) ? 2000 : false })
   const trialFor = (script) => (runs.data || []).find((run) => run.trial && run.script?._id === script._id && run.approvedCodeHash === script.codeHash && run.engine === script.engine && run.targetUrl === script.runtimeUrl)
@@ -189,7 +390,27 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
   const secrets = useQuery({ queryKey: ['environment-secrets', selectedEnv?._id], queryFn: () => automationLabApi.environmentSecrets(selectedEnv._id), enabled: Boolean(selectedEnv?._id) })
   const jobArtifacts = Object.entries(job.data?.result?.artifacts || {}).flatMap(([type, items]) => (Array.isArray(items) ? items : items ? [items] : []).map((item) => ({ ...item, artifactType: type })))
 
-  const createEnv = useMutation({ mutationFn: async () => { const runtimePath = environment.runtimeFile || 'Dockerfile'; const slash = runtimePath.lastIndexOf('/'); const value = await automationLabApi.createEnvironment({ project: activeProject, name: environment.name, stage: environment.stage, kind, targetUrl: kind === 'StaticUrl' ? environment.targetUrl : '', healthCheckPath: environment.healthCheckPath, healthExpectedStatus: Number(environment.healthExpectedStatus), healthExpectedText: environment.healthExpectedText, expiresAt: kind === 'DockerGitHub' && Number(environment.expiresInHours) > 0 ? new Date(Date.now() + Number(environment.expiresInHours) * 3600000).toISOString() : null, integration: kind === 'DockerGitHub' ? environment.integration : null, repository: kind === 'DockerGitHub' ? { fullName: environment.repository, cloneUrl: repo?.cloneUrl, ref: environment.ref || repo?.defaultBranch, commitSha: environment.commitSha, pullRequestNumber: environment.pullRequest ? Number(environment.pullRequest) : null } : undefined, docker: kind === 'DockerGitHub' ? { containerPort: Number(environment.containerPort), dockerfile: runtimePath, context: slash >= 0 ? runtimePath.slice(0, slash) : '.' } : undefined, autoRetest: environment.autoRetest }); await automationLabApi.provision(value._id); return value }, onSuccess: (value) => { toast.success(kind === 'StaticUrl' ? 'Đã lưu. Hệ thống đang kiểm tra kết nối và phân tích website.' : 'Đã xếp hàng build. Hệ thống sẽ kiểm tra kết nối và phân tích website sau khi khởi động.'); setCreatedEnvironment(value); setSelectedEnv(value); setEnvironment((x) => ({ ...x, name: '' })); qc.invalidateQueries({ queryKey: ['test-environments', activeProject] }); qc.invalidateQueries({ queryKey: ['environment-builds', value._id] }) }, onError: (e) => toast.error(e.message) })
+  const createEnv = useMutation({
+    mutationFn: async () => {
+      const value = await automationLabApi.createEnvironment({
+        ...environment,
+        project: activeProject,
+        kind: 'StaticUrl',
+        healthExpectedStatus: Number(environment.healthExpectedStatus),
+      })
+      await automationLabApi.provision(value._id)
+      return value
+    },
+    onSuccess: (value) => {
+      toast.success('Đã lưu. Hệ thống đang kiểm tra kết nối và phân tích website.')
+      setCreatedEnvironment(value)
+      setSelectedEnv(value)
+      setEnvironment((current) => ({ ...current, name: '' }))
+      qc.invalidateQueries({ queryKey: ['test-environments', activeProject] })
+      qc.invalidateQueries({ queryKey: ['environment-builds', value._id] })
+    },
+    onError: (e) => toast.error(e.message),
+  })
   const updateEnv = useMutation({ mutationFn: () => automationLabApi.updateEnvironment(editingEnv._id, { name: editingEnv.name, stage: editingEnv.stage, targetUrl: editingEnv.targetUrl, healthCheckPath: editingEnv.healthCheckPath, healthExpectedStatus: Number(editingEnv.healthExpectedStatus), healthExpectedText: editingEnv.healthExpectedText }), onSuccess: (value) => { setEditingEnv(null); setSelectedEnv((current) => current?._id === value._id ? value : current); qc.invalidateQueries({ queryKey: ['test-environments', activeProject] }); toast.success('Đã cập nhật cấu hình. Hãy kiểm tra lại môi trường.') }, onError: (e) => toast.error(e.message) })
   const provision = useMutation({ mutationFn: automationLabApi.provision, onMutate: (id) => { const item = (envs.data || []).find((entry) => entry._id === id); if (item) setSelectedEnv(item) }, onSuccess: (_value, id) => { const item = (envs.data || []).find((entry) => entry._id === id); toast.success(item?.kind === 'StaticUrl' ? 'Đang kiểm tra kết nối website' : 'Đang dựng và kiểm tra môi trường'); qc.invalidateQueries({ queryKey: ['test-environments', activeProject] }); qc.invalidateQueries({ queryKey: ['environment-builds', id] }) }, onError: (e) => toast.error(e.message) })
   const cancelBuild = useMutation({ mutationFn: (buildId) => automationLabApi.cancelEnvironmentBuild(selectedEnv._id, buildId), onSuccess: () => { qc.invalidateQueries({ queryKey: ['test-environments', activeProject] }); qc.invalidateQueries({ queryKey: ['environment-builds', selectedEnv?._id] }); toast.success('Đã yêu cầu dừng build') }, onError: (e) => toast.error(e.message) })
@@ -232,23 +453,7 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
   const saveSecret = useMutation({ mutationFn: () => automationLabApi.upsertEnvironmentSecret(selectedEnv._id, secret), onSuccess: () => { setSecret({ name: '', value: '' }); qc.invalidateQueries({ queryKey: ['environment-secrets', selectedEnv?._id] }); toast.success('Đã mã hoá và lưu secret') }, onError: (e) => toast.error(e.message) })
   const deleteSecret = useMutation({ mutationFn: (id) => automationLabApi.deleteEnvironmentSecret(selectedEnv._id, id), onSuccess: () => { qc.invalidateQueries({ queryKey: ['environment-secrets', selectedEnv?._id] }); toast.success('Đã xóa secret') }, onError: (e) => toast.error(e.message) })
   const cancelRun = useMutation({ mutationFn: () => automationLabApi.cancelRun(jobId), onSuccess: () => { qc.invalidateQueries({ queryKey: ['automation-job', jobMode, jobId] }); toast.success('Đã yêu cầu dừng automation') }, onError: (e) => toast.error(e.message) })
-  const verifyGitHub = useMutation({ mutationFn: (id) => workspaceApi.testIntegration(id), onSuccess: () => { qc.invalidateQueries({ queryKey: ['integrations', activeProject] }); toast.success('Kết nối GitHub đã được xác thực. Bạn có thể chọn repository.') }, onError: (e) => { qc.invalidateQueries({ queryKey: ['integrations', activeProject] }); toast.error(e.message) } })
 
-  useEffect(() => {
-    if (kind === 'DockerGitHub' && github.length === 1 && !environment.integration) setEnvironment((current) => ({ ...current, integration: github[0]._id }))
-  }, [kind, github, environment.integration])
-  useEffect(() => {
-    const items = repoItems
-    if (kind === 'DockerGitHub' && !repos.data?.hasMore && items.length === 1 && !environment.repository) setEnvironment((current) => ({ ...current, repository: items[0].fullName }))
-  }, [kind, repos.data, repoItems, environment.repository])
-  useEffect(() => {
-    if (!repo) return
-    setEnvironment((current) => ({ ...current, ref: current.ref || repo.defaultBranch || 'main', name: current.name || `${repo.fullName} · ${repo.defaultBranch || 'main'}` }))
-  }, [repo])
-  useEffect(() => {
-    if (!runtimeFiles.isSuccess || !runtimeOptions.length) return
-    if (!runtimeOptions.some((item) => item.path === environment.runtimeFile)) setEnvironment((current) => ({ ...current, runtimeFile: runtimeOptions[0].path }))
-  }, [runtimeFiles.isSuccess, runtimeOptions, environment.runtimeFile])
   useEffect(() => {
     const warn = (event) => { if (editorDirty) { event.preventDefault(); event.returnValue = '' } }
     window.addEventListener('beforeunload', warn)
@@ -277,23 +482,21 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
 
     {createdEnvironment && activeSection === 'environment' && <div className="rounded-xl border border-sky-200 bg-sky-100/70 p-3 text-sm text-sky-900 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-100"><b>{createdEnvironment.name}</b> đã được tạo và đưa vào hàng đợi kiểm tra. Khi kiểm tra kết nối và phân tích hoàn tất, môi trường sẽ chuyển sang trạng thái Sẵn sàng.</div>}
 
-    {(embedded || activeSection === 'environment') && <Card className="automation-environment overflow-hidden border-blue-200 shadow-none dark:border-slate-800"><div className="flex items-center justify-between gap-4 border-b border-blue-200/70 bg-blue-100/60 px-5 py-4 dark:border-slate-800 dark:bg-blue-950/25"><div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-xl bg-blue-600 text-white shadow-sm"><Server className="h-5 w-5" /></span><SectionTitle title="Môi trường kiểm thử" description="Kết nối, kiểm tra và phân tích website trước khi đưa vào sử dụng." /></div>{kind === 'DockerGitHub' ? <Badge tone={docker.data?.available ? 'green' : 'amber'}>{docker.data?.available ? 'Docker sẵn sàng' : 'Docker chưa sẵn sàng'}</Badge> : <Badge tone="green">Không cần Docker</Badge>}</div><div className="p-5 sm:p-6">
-      <div className="mt-5 grid gap-3 md:grid-cols-2">
-        <button type="button" onClick={() => setKind('StaticUrl')} className={`rounded-xl border p-4 text-left transition ${kind === 'StaticUrl' ? 'border-blue-500 bg-blue-100/80 ring-2 ring-blue-200 dark:bg-blue-950/30 dark:ring-blue-950' : 'border-blue-200 bg-blue-50/60 hover:border-blue-400 dark:border-slate-800 dark:bg-slate-900/40'}`}><Globe2 className="h-5 w-5 text-blue-600" /><div className="mt-3 flex items-center gap-2"><p className="text-sm font-semibold">Kết nối website đang chạy</p><Badge tone="green">Khuyến nghị</Badge></div><p className="mt-1 text-xs leading-5 text-slate-500">Dùng URL local, development, staging hoặc website đã deploy.</p></button>
-        <button type="button" onClick={() => setKind('DockerGitHub')} className={`rounded-xl border p-4 text-left transition ${kind === 'DockerGitHub' ? 'border-violet-500 bg-violet-100/80 ring-2 ring-violet-200 dark:bg-violet-950/30 dark:ring-violet-950' : 'border-violet-200 bg-violet-50/60 hover:border-violet-400 dark:border-slate-800 dark:bg-slate-900/40'}`}><Github className="h-5 w-5 text-violet-600" /><p className="mt-3 text-sm font-semibold">Dựng website từ mã nguồn</p><p className="mt-1 text-xs leading-5 text-slate-500">Dùng GitHub và Docker để dựng đúng branch hoặc commit cần kiểm thử.</p></button>
+    {(embedded || activeSection === 'environment') && <Card className="automation-environment overflow-hidden border-blue-200 shadow-none dark:border-slate-800"><div className="flex items-center justify-between gap-4 border-b border-blue-200/70 bg-blue-100/60 px-5 py-4 dark:border-slate-800 dark:bg-blue-950/25"><div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-xl bg-blue-600 text-white shadow-sm"><Server className="h-5 w-5" /></span><SectionTitle title="Môi trường kiểm thử" description="Kết nối, kiểm tra và phân tích website trước khi đưa vào sử dụng." /></div><Badge tone="green">Không cần Docker</Badge></div><div className="p-5 sm:p-6">
+      <div>
+        <h3 className="font-semibold">Kết nối website đang chạy</h3>
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">Nhập địa chỉ website để kiểm tra kết nối và lưu môi trường.</p>
       </div>
-      <div className="mt-5 border-t border-blue-200/70 pt-5 dark:border-slate-800">
-        <div className="grid gap-4 md:grid-cols-3"><div><label className="label">Tên dễ nhớ</label><Input placeholder={kind === 'DockerGitHub' ? 'Tự đặt theo repository' : 'Ví dụ: Staging e-Learning'} value={environment.name} onChange={(e) => setEnvironment({ ...environment, name: e.target.value })} /></div><div><label className="label">Loại môi trường</label><Select value={environment.stage} onChange={(e) => setEnvironment({ ...environment, stage: e.target.value })}><option value="Local">Máy cá nhân</option><option value="Development">Phát triển</option><option value="Staging">Kiểm thử</option><option value="Production">Thực tế</option></Select></div>{kind === 'StaticUrl' && <div><label className="label">Địa chỉ website</label><Input placeholder="http://localhost/foodrush/" value={environment.targetUrl} onChange={(e) => setEnvironment({ ...environment, targetUrl: e.target.value })} /><p className="mt-1 text-[11px] leading-4 text-slate-500">Địa chỉ website mà Test Case sẽ chạy trên đó.</p></div>}</div>
-        <details className="group mt-4 rounded-xl border border-slate-200 p-4 dark:border-slate-800"><summary className="flex cursor-pointer list-none items-center justify-between text-sm font-medium">Điều kiện xác nhận môi trường sẵn sàng <Settings2 className="h-4 w-4 text-slate-400 transition group-open:rotate-90" /></summary><p className="mt-2 text-xs text-slate-500">Để trống đường dẫn kiểm tra để dùng địa chỉ website ở trên. Môi trường chỉ được đánh dấu sẵn sàng khi mã phản hồi và nội dung khớp.</p><div className="mt-4 grid gap-3 md:grid-cols-3"><div><label className="label">Đường dẫn kiểm tra</label><Input placeholder="/health hoặc để trống" value={environment.healthCheckPath} onChange={(e) => setEnvironment({ ...environment, healthCheckPath: e.target.value })} /></div><div><label className="label">Mã HTTP mong đợi</label><Input type="number" min="100" max="599" value={environment.healthExpectedStatus} onChange={(e) => setEnvironment({ ...environment, healthExpectedStatus: e.target.value })} /></div><div><label className="label">Nội dung phản hồi cần có (không bắt buộc)</label><Input placeholder='Ví dụ: "status":"ok"' value={environment.healthExpectedText} onChange={(e) => setEnvironment({ ...environment, healthExpectedText: e.target.value })} /></div></div>{kind === 'DockerGitHub' && <div className="mt-3 max-w-56"><label className="label">Tự dừng sau (giờ)</label><Input type="number" min="1" max="168" value={environment.expiresInHours} onChange={(e) => setEnvironment({ ...environment, expiresInHours: e.target.value })} /></div>}</details>
-        {kind === 'DockerGitHub' && <>
-          {integrations.isPending ? <p className="mt-4 text-sm text-slate-500">Đang kiểm tra kết nối GitHub…</p> : integrations.isError ? <p className="mt-4 text-sm text-rose-600">Không tải được kết nối GitHub. Vui lòng thử lại hoặc kiểm tra Settings.</p> : !github.length ? <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/30"><p className="text-sm font-semibold text-amber-900 dark:text-amber-100">{githubConnections.length ? 'GitHub đã được lưu nhưng chưa được xác thực.' : 'Chưa có kết nối GitHub cho Project này.'}</p><p className="mt-1 text-xs leading-5 text-amber-800 dark:text-amber-200">{githubConnections.length ? 'Credential đã được lưu; hãy kiểm tra một lần để xác thực quyền truy cập repository.' : 'Kết nối GitHub trước, sau đó quay lại đây để tiếp tục.'}</p><div className="mt-3 flex flex-wrap gap-2">{githubConnections.map((connection) => <Button key={connection._id} size="sm" disabled={verifyGitHub.isPending} onClick={() => verifyGitHub.mutate(connection._id)}>{verifyGitHub.isPending ? 'Đang kiểm tra…' : `Kiểm tra ${connection.displayName}`}</Button>)}<Button size="sm" variant="outline" asChild><Link to="/settings#integrations">Mở Settings</Link></Button></div></div> : <>
-            <div className="mt-4 space-y-4"><div><p className="label">Kết nối GitHub</p><div className="grid gap-2 sm:grid-cols-2">{github.map((connection) => <button key={connection._id} type="button" onClick={() => { setRepoPage(1); setRepoSearch(''); setEnvironment({ ...environment, integration: connection._id, repository: '', ref: '', commitSha: '', pullRequest: '' }) }} className={`flex min-h-14 items-center gap-3 rounded-xl border px-4 text-left transition ${environment.integration === connection._id ? 'border-violet-500 bg-violet-50 ring-2 ring-violet-100 dark:bg-violet-950/30 dark:ring-violet-950' : 'border-slate-200 bg-white hover:border-violet-300 dark:border-slate-800 dark:bg-slate-950'}`}><Github className="h-5 w-5 text-violet-600" /><span><b className="block text-sm">{connection.displayName}</b><span className="text-xs text-slate-500">Đã xác thực</span></span>{environment.integration === connection._id && <Check className="ml-auto h-4 w-4 text-violet-600" />}</button>)}</div></div><div><div className="flex flex-wrap items-end justify-between gap-3"><div><p className="label">Ứng dụng cần kiểm thử</p><p className="text-xs text-slate-500">Hiển thị 24 repository gần cập nhật nhất mỗi lần.</p></div><div className="flex gap-2"><button type="button" onClick={() => setRepoVisibility('all')} className={`rounded-full px-3 py-1.5 text-xs font-medium ${repoVisibility === 'all' ? 'bg-violet-600 text-white' : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200'}`}>Tất cả</button><button type="button" onClick={() => setRepoVisibility('private')} className={`rounded-full px-3 py-1.5 text-xs font-medium ${repoVisibility === 'private' ? 'bg-violet-600 text-white' : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200'}`}>Private</button><button type="button" onClick={() => setRepoVisibility('public')} className={`rounded-full px-3 py-1.5 text-xs font-medium ${repoVisibility === 'public' ? 'bg-violet-600 text-white' : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200'}`}>Public</button></div></div><Input className="mt-3" value={repoSearch} onChange={(event) => setRepoSearch(event.target.value)} placeholder="Tìm repository trong nhóm đang xem…" />{repos.isPending ? <div className="mt-3 rounded-xl border border-dashed p-4 text-sm text-slate-500">Đang lấy danh sách ứng dụng…</div> : <><div className="mt-3 grid gap-2 sm:grid-cols-2">{filteredRepos.map((item) => <button key={item.id} type="button" onClick={() => setEnvironment({ ...environment, repository: item.fullName, ref: '', commitSha: '', pullRequest: '' })} className={`flex min-h-16 items-center gap-3 rounded-xl border px-4 text-left transition ${environment.repository === item.fullName ? 'border-violet-500 bg-violet-50 ring-2 ring-violet-100 dark:bg-violet-950/30 dark:ring-violet-950' : 'border-slate-200 bg-white hover:border-violet-300 dark:border-slate-800 dark:bg-slate-950'}`}><Box className="h-5 w-5 text-slate-500" /><span><b className="block text-sm">{item.fullName}</b><span className="text-xs text-slate-500">{item.defaultBranch || 'main'} · {item.private ? 'Private' : 'Public'}</span></span>{environment.repository === item.fullName && <Check className="ml-auto h-4 w-4 text-violet-600" />}</button>)}{environment.integration && !filteredRepos.length && <p className="rounded-xl border border-dashed p-4 text-sm text-slate-500">Không có repository khớp với bộ lọc này.</p>}</div><div className="mt-3 flex items-center justify-between gap-3 text-xs text-slate-500"><span>Trang {repos.data?.page || 1}</span><div className="flex gap-2"><Button size="sm" variant="outline" disabled={repoPage === 1} onClick={() => setRepoPage((page) => Math.max(1, page - 1))}>Trước</Button><Button size="sm" variant="outline" disabled={!repos.data?.hasMore} onClick={() => setRepoPage((page) => page + 1)}>Xem thêm</Button></div></div></>}</div></div>
-            {environment.repository && runtimeFiles.isSuccess && !runtimeOptions.length ? <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100"><p className="font-semibold">Repository này chưa có cấu hình để Docker chạy.</p><p className="mt-1 text-xs leading-5">Docker chỉ cần khi muốn dựng ứng dụng để chạy E2E. Bạn vẫn có thể phân tích source để tạo Use Case, User Story, Test Case và Test Plan mà không cần Dockerfile.</p><div className="mt-3 flex flex-wrap gap-2"><Button size="sm" variant="outline" asChild><Link to={`/ai-generator?project=${activeProject}&mode=github&integration=${encodeURIComponent(environment.integration)}&repository=${encodeURIComponent(environment.repository)}&ref=${encodeURIComponent(environment.ref)}`}><Github className="h-3.5 w-3.5" />Phân tích source để tạo tài liệu</Link></Button><Button size="sm" variant="outline" onClick={() => setKind('StaticUrl')}><Globe2 className="h-3.5 w-3.5" />Dùng URL staging để chạy E2E</Button></div></div> : environment.repository && <div className={`mt-4 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-3 text-sm ${usesGeneratedRuntime ? 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100' : 'border-violet-200 bg-violet-50 dark:border-violet-900 dark:bg-violet-950/30'}`}><Check className={`h-4 w-4 ${usesGeneratedRuntime ? 'text-amber-600' : 'text-violet-600'}`} /><span><b>{environment.repository}</b> sẽ chạy từ nhánh <b>{environment.ref || repo?.defaultBranch || 'mặc định'}</b>. {usesGeneratedRuntime ? 'ETMS sẽ tạo Dockerfile Node.js tạm từ package.json; nên thêm Dockerfile riêng cho môi trường ổn định.' : 'Dùng cấu hình chạy có sẵn trong repository.'}</span></div>}
-            <details className="group mt-4 rounded-xl border border-slate-200 p-4 dark:border-slate-800"><summary className="flex cursor-pointer list-none items-center justify-between text-sm font-medium">Tuỳ chỉnh phiên bản và cách chạy <Settings2 className="h-4 w-4 text-slate-400 transition group-open:rotate-90" /></summary><p className="mt-2 text-xs text-slate-500">Mặc định là branch chính, phiên bản mới nhất và cấu hình chạy tìm thấy trong repository.</p><div className="mt-4 space-y-4"><div><p className="label">Branch</p><div className="flex flex-wrap gap-2">{(branches.data || []).map((item) => <button key={item.sha} type="button" onClick={() => setEnvironment({ ...environment, ref: item.name, commitSha: '', pullRequest: '' })} className={`rounded-full border px-3 py-2 text-xs font-medium ${environment.ref === item.name ? 'border-violet-500 bg-violet-600 text-white' : 'border-slate-200 hover:border-violet-300 dark:border-slate-700'}`}>{item.name}</button>)}</div></div><div><p className="label">Phiên bản</p><div className="grid gap-2 sm:grid-cols-2">{[{ key: '', title: 'Phiên bản mới nhất', detail: `Theo ${environment.ref || 'branch mặc định'}` }, ...(commits.data || []).slice(0, 4).map((item) => ({ key: item.sha, title: item.sha.slice(0, 8), detail: item.message.split('\n')[0] }))].map((item) => <button key={item.key || 'latest'} type="button" onClick={() => setEnvironment({ ...environment, commitSha: item.key })} className={`min-h-14 rounded-lg border px-3 text-left ${environment.commitSha === item.key ? 'border-violet-500 bg-violet-50 dark:bg-violet-950/30' : 'border-slate-200 hover:border-violet-300 dark:border-slate-800'}`}><b className="block text-xs">{item.title}</b><span className="block truncate text-[11px] text-slate-500">{item.detail}</span></button>)}</div></div><div><p className="label">Cách chạy</p>{runtimeFiles.isPending ? <p className="text-xs text-slate-500">Đang kiểm tra Dockerfile / Compose…</p> : <div className="grid gap-2 sm:grid-cols-2">{runtimeOptions.map((item) => <button key={item.path} type="button" onClick={() => setEnvironment({ ...environment, runtimeFile: item.path })} className={`min-h-12 rounded-lg border px-3 text-left text-xs font-medium ${environment.runtimeFile === item.path ? 'border-violet-500 bg-violet-50 dark:bg-violet-950/30' : 'border-slate-200 hover:border-violet-300 dark:border-slate-800'}`}>{item.type === 'GeneratedNode' ? 'Tạo Dockerfile Node.js tạm' : `${item.type} · ${item.path}`}</button>)}</div>}</div><div className="max-w-48"><label className="label">Cổng ứng dụng</label><Input type="number" value={environment.containerPort} onChange={(e) => setEnvironment({ ...environment, containerPort: e.target.value })} /></div></div></details>
-            <label className="mt-4 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300"><input type="checkbox" checked={environment.autoRetest} onChange={(e) => setEnvironment({ ...environment, autoRetest: e.target.checked })} />Tự chạy lại automation khi có Push hoặc Pull Request</label>
-          </>}
-        </>}
-        <div className="mt-5 flex flex-wrap items-center gap-3"><Button disabled={!activeProject || !environment.name || createEnv.isPending || Number(environment.healthExpectedStatus) < 100 || Number(environment.healthExpectedStatus) > 599 || (kind === 'DockerGitHub' && !docker.data?.available) || (kind === 'StaticUrl' ? !environment.targetUrl : !environment.integration || !environment.repository || !environment.ref || !hasRunnableRuntime)} onClick={() => createEnv.mutate()}><CloudCog className="h-4 w-4" />{createEnv.isPending ? 'Đang chuẩn bị…' : kind === 'DockerGitHub' ? 'Build và kiểm tra môi trường' : 'Kiểm tra và lưu'}</Button><p className="text-xs text-slate-500">{kind === 'DockerGitHub' && !docker.data?.available ? 'Cần khởi động Docker trước khi build từ mã nguồn.' : 'Sau khi kết nối thành công: Kiểm tra kết nối → Phân tích website → Sẵn sàng.'}</p></div>
+      <div className="mt-4">
+        <div className="grid gap-4 md:grid-cols-3"><div><label className="label">Tên dễ nhớ</label><Input placeholder="Ví dụ: Staging e-Learning" value={environment.name} onChange={(e) => setEnvironment({ ...environment, name: e.target.value })} /></div><div><label className="label">Loại môi trường</label><Select value={environment.stage} onChange={(e) => setEnvironment({ ...environment, stage: e.target.value })}><option value="Local">Máy cá nhân</option><option value="Development">Phát triển</option><option value="Staging">Kiểm thử</option><option value="Production">Thực tế</option></Select></div><div><label className="label">Địa chỉ website</label><Input placeholder="http://localhost/foodrush/" value={environment.targetUrl} onChange={(e) => setEnvironment({ ...environment, targetUrl: e.target.value })} /><p className="mt-1 text-[11px] leading-4 text-slate-500">Địa chỉ website mà Test Case sẽ chạy trên đó.</p></div></div>
+        <details className="group mt-4 rounded-xl border border-slate-200 p-4 dark:border-slate-800"><summary className="flex cursor-pointer list-none items-center justify-between text-sm font-medium">Điều kiện xác nhận môi trường sẵn sàng <Settings2 className="h-4 w-4 text-slate-400 transition group-open:rotate-90" /></summary><p className="mt-2 text-xs text-slate-500">Để trống đường dẫn kiểm tra để dùng địa chỉ website ở trên. Môi trường chỉ được đánh dấu sẵn sàng khi mã phản hồi và nội dung khớp.</p><div className="mt-4 grid gap-3 md:grid-cols-3"><div><label className="label">Đường dẫn kiểm tra</label><Input placeholder="/health hoặc để trống" value={environment.healthCheckPath} onChange={(e) => setEnvironment({ ...environment, healthCheckPath: e.target.value })} /></div><div><label className="label">Mã HTTP mong đợi</label><Input type="number" min="100" max="599" value={environment.healthExpectedStatus} onChange={(e) => setEnvironment({ ...environment, healthExpectedStatus: e.target.value })} /></div><div><label className="label">Nội dung phản hồi cần có (không bắt buộc)</label><Input placeholder='Ví dụ: "status":"ok"' value={environment.healthExpectedText} onChange={(e) => setEnvironment({ ...environment, healthExpectedText: e.target.value })} /></div></div></details>
+        <div className="mt-5 flex flex-wrap items-center gap-3">
+          <Button disabled={!activeProject || !environment.name || !environment.targetUrl || createEnv.isPending || Number(environment.healthExpectedStatus) < 100 || Number(environment.healthExpectedStatus) > 599} onClick={() => createEnv.mutate()}>
+            <CloudCog className="h-4 w-4" />
+            {createEnv.isPending ? 'Đang kiểm tra…' : 'Kiểm tra và lưu'}
+          </Button>
+          <p className="text-xs text-slate-500">Sau khi kết nối thành công: Kiểm tra kết nối → Phân tích website → Sẵn sàng.</p>
+        </div>
       </div>
       <div className="mt-5 grid gap-3 lg:grid-cols-2">{(envs.data || []).map((item) => <div key={item._id} className={`rounded-xl border p-4 ${item.status === 'Ready' ? 'border-emerald-200 bg-emerald-50/80' : item.status === 'Failed' ? 'border-rose-200 bg-rose-50/80' : item.status === 'Provisioning' ? 'border-sky-200 bg-sky-50/80' : 'border-slate-200 bg-slate-100/70'} dark:border-slate-800 dark:bg-slate-900/50`}>
         <div className="flex items-start justify-between gap-3"><div className="flex gap-3">{item.kind === 'DockerGitHub' ? <Box className="h-5 w-5 text-violet-500" /> : <Server className="h-5 w-5 text-blue-500" />}<div><p className="text-sm font-semibold">{item.name} <span className="font-normal text-slate-400">· {environmentStageLabel[item.stage] || item.stage || 'Kiểm thử'}</span></p><p className="mt-1 break-all text-xs text-slate-400">{item.repository?.fullName || item.targetUrl || 'Chưa có URL'} {item.repository?.ref && `· ${item.repository.ref}`}</p>{item.healthCheckPath && <p className="mt-1 text-[11px] text-slate-400">Kiểm tra: {item.healthCheckPath} → HTTP {item.healthExpectedStatus || 200}</p>}</div></div><Badge tone={statusTone[item.status]}>{environmentStatusLabel[item.status] || item.status}</Badge></div>
@@ -414,11 +617,11 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
                 }} />
                 Chọn tất cả{selectedSuite && selectableCaseCount > 0 ? ` ${selectableCaseCount}` : ''} Test Case
               </label>
-              <Button disabled={!generationEnvironment || selectedCases.length !== 1 || Boolean(recordingPath)} onClick={() => {
-                  if (editorDirty && !window.confirm('Bỏ các thay đổi chưa Validate?')) return
-                  setRecordingCode('')
-                  setRecordingPath(`/automation-recordings/${selectedCases[0]}/${generationEnvironment._id}/${crypto.randomUUID()}`)
-                }}><Code2 className="h-4 w-4" />{scriptForm.engine === 'Playwright' ? 'Ghi thao tác bằng Playwright' : 'Ghi thao tác cho Selenium'}</Button>
+              {savedRecording && savedRecording.project !== activeProject
+                ? <Button asChild variant="outline"><Link to={`/automation?project=${encodeURIComponent(savedRecording.project)}&section=scripts`}>Về project có bản ghi đang mở</Link></Button>
+                : <Button disabled={Boolean(openRecording) || (!savedRecording && (!generationEnvironment || selectedCases.length !== 1))} onClick={showRecording}>
+                  <Code2 className="h-4 w-4" />{savedRecording ? 'Tiếp tục bản ghi' : scriptForm.engine === 'Playwright' ? 'Ghi thao tác bằng Playwright' : 'Ghi thao tác cho Selenium'}
+                </Button>}
             </div>
           </div>
           {!readyEnvironments.length && !envs.isPending && <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Chưa có môi trường sẵn sàng. Mở tab Môi trường để tạo hoặc kiểm tra lại kết nối.</p>}
@@ -453,28 +656,68 @@ export default function AutomationLabPage({ embedded = false, initialProject = '
         </div>
       </div>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 dark:border-violet-900 dark:bg-violet-950/20"><div><p className="text-sm font-semibold">Script đã được quản lý riêng</p><p className="mt-1 text-sm text-slate-500">Sau khi Validate và duyệt, chuyển sang khu vực chạy mà không cần cuộn xuống trang.</p></div><Button disabled={!selectedCases.length} onClick={() => setSection('runs')}><Play className="h-4 w-4" />Chạy các case đã chọn</Button></div>
-      {activeSection === 'scripts' && recordingPath && createPortal(
+      {activeSection === 'scripts' && openRecording?.project === activeProject && createPortal(
         <div className="fixed inset-0 z-[140] flex flex-col bg-slate-950" role="dialog" aria-modal="true" aria-label="Ghi thao tác trình duyệt">
           <header className="space-y-1 border-b border-slate-700 p-4 text-slate-100">
-            <h2 className="font-semibold">Ghi thao tác · {scriptForm.engine}</h2>
-            <p className="text-sm text-slate-300">Giá trị nhập được lưu trực tiếp trong script. Chỉ nhập dữ liệu kiểm thử. Thêm kiểm tra kết quả trong trình sửa script.</p>
+            <h2 className="font-semibold">Ghi thao tác · {openRecording.engine}</h2>
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+              <span className="rounded-md bg-violet-400/15 px-2 py-1 text-xs font-semibold text-violet-200">Test Case đang ghi</span>
+              {recordingCase?.testCaseId && <span className="break-all text-sm font-semibold text-violet-200">{recordingCase.testCaseId}</span>}
+              <span className="min-w-0 break-words text-lg font-semibold text-white">{recordingCase?.title || (recordingCaseDetails.isFetching ? 'Đang tải Test Case…' : 'Chưa tải được tên Test Case')}</span>
+            </div>
+            <p className="text-sm text-slate-300">Bấm Thu gọn bản ghi để quay lại sau. Bấm Dừng & lưu bản nháp hoặc Hủy bản ghi để kết thúc phiên. Chỉ nhập dữ liệu kiểm thử.</p>
           </header>
           <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,3fr)_minmax(0,2fr)] gap-2 p-2 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:grid-rows-[minmax(0,1fr)]">
-            <RemoteManualBrowser recordingEngine={scriptForm.engine} recordingPath={recordingPath} onRecordingCode={setRecordingCode} onCancelRecording={() => setRecordingPath('')} onRecorded={(script) => {
-              setRecordingPath('')
+            <RemoteManualBrowser recordingEngine={openRecording.engine} recordingPath={openRecording.path} onRecordingCode={setRecordingCode}
+              onSuspendRecording={() => setOpenRecording(null)} onCancelRecording={closeRecording} onRecorded={(script) => {
+              closeRecording()
               setPreview(script)
               setEditorDirty(false)
               qc.invalidateQueries({ queryKey: ['automation-scripts', activeProject] })
               toast.success('Đã lưu bản nháp ghi thao tác')
             }} />
-            <AutomationCodeEditor readOnly script={{
-              filename: 'recording.spec.ts',
-              engine: 'Playwright',
-              code: recordingCode || '// Mã Playwright sẽ xuất hiện khi bạn thao tác trên website.',
-            }} />
+            <RecordingSidePanels testCase={recordingCase} pending={recordingCaseDetails.isFetching} onRetry={() => recordingCaseDetails.refetch()} code={recordingCode} />
           </div>
         </div>, document.body)}
-      {activeSection === 'scripts' && preview && createPortal(<div className="fixed inset-0 z-[130] flex justify-end bg-slate-950/55 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-label="Chi tiết Test Script" onMouseDown={(event) => { if (event.target === event.currentTarget) closePreview() }}><div className="flex h-full w-full max-w-6xl flex-col overflow-hidden bg-white shadow-2xl dark:bg-slate-950"><header className="shrink-0 border-b border-slate-200 p-4 dark:border-slate-800"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex flex-wrap items-center gap-2"><ScriptStatus script={preview} /><Badge tone="blue">Revision {preview.revision || 1}</Badge>{editorDirty && <Badge tone="amber">Chưa Validate</Badge>}</div><h3 className="mt-2 text-lg font-bold">{preview.filename}</h3><p className="mt-1 text-sm text-slate-500">{previewReadiness.hint}</p>{preview.status === 'Validated' && <p className="mt-2 text-xs text-slate-500">Chạy thử: {trialFor(preview)?.status || 'Chưa chạy'} · Xem kết quả trong Chạy & kết quả.</p>}{preview.generationSuggestions?.length > 0 && <details className="mt-2 rounded border p-2 text-xs"><summary>Gợi ý Test Case từ ảnh</summary><ul className="list-disc pl-5">{preview.generationSuggestions.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}{preview.generationNote && <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Lần sinh này chưa tạo được bước kiểm thử: {preview.generationNote}</p>}</div><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={validateScript.isPending} onClick={() => validateScript.mutate()}><Check className="h-3.5 w-3.5" />{validateScript.isPending ? 'Đang kiểm tra…' : 'Lưu & Validate'}</Button>{preview.status === 'Validated' && <Button size="sm" variant="outline" disabled={editorDirty || trialRun.isPending} onClick={() => trialRun.mutate()}><Play className="h-3.5 w-3.5" />Chạy thử</Button>}{canManage && preview.status === 'Validated' && <Button size="sm" disabled={trialFor(preview)?.status !== 'Passed'} onClick={() => reviewScript.mutate({ status: 'Approved', reviewNote: 'Đã kiểm tra script và selector.' })}><Check className="h-3.5 w-3.5" />Duyệt script</Button>}{canManage && ['Generated', 'Validated'].includes(preview.status) && <Button size="sm" variant="outline" onClick={() => { const note = window.prompt('Lý do từ chối script:'); if (note?.trim()) reviewScript.mutate({ status: 'Rejected', reviewNote: note }) }}><X className="h-3.5 w-3.5" />Từ chối</Button>}<Button size="sm" variant="outline" onClick={async () => { try { await navigator.clipboard.writeText(preview.code); toast.success('Đã sao chép script') } catch { toast.error('Trình duyệt không cho phép sao chép. Hãy chọn nội dung thủ công.') } }}><Copy className="h-3.5 w-3.5" />Sao chép</Button><Button size="sm" variant="outline" onClick={() => download(preview)}><Download className="h-3.5 w-3.5" />Tải file</Button><Button size="sm" variant="ghost" onClick={closePreview}><X className="h-4 w-4" />Đóng</Button></div></div>{preview.reviewNote && <p className="mt-3 rounded-md bg-slate-100 p-2 text-sm dark:bg-slate-900">Nhận xét: {preview.reviewNote}</p>}{preview.validation?.length > 0 && <div className="mt-3 max-h-28 overflow-y-auto rounded-lg border border-slate-200 p-2 dark:border-slate-800">{preview.validation.map((x, i) => <p key={i} className={`mb-1 text-sm ${x.level === 'error' ? 'text-red-600' : 'text-amber-600'}`}>{x.line ? `Dòng ${x.line}` : x.stepNumber ? `Bước ${x.stepNumber}` : 'Script'}: {x.message}</p>)}</div>}{engines.includes(preview.engine) && <ScriptCoverageReview key={preview._id + ':' + (preview.codeHash || '')} revision={preview._id} code={preview.code} dirty={editorDirty} />}</header><div className="min-h-0 flex-1 overflow-auto p-4"><AutomationCodeEditor script={preview} issues={preview.validation} onValidate={() => validateScript.mutate()} onChange={(code) => { setEditorDirty(true); setPreview({ ...preview, code, status: 'Generated' }) }} /></div></div></div>, document.body)}
+      {activeSection === 'scripts' && preview && createPortal(<div className="fixed inset-0 z-[130] flex justify-end bg-slate-950/55 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-label="Chi tiết Test Script" onMouseDown={(event) => { if (event.target === event.currentTarget) closePreview() }}><div className="flex h-full w-full max-w-[100rem] flex-col overflow-hidden bg-white shadow-2xl lg:w-[94vw] dark:bg-slate-950">
+        <header className="max-h-[48dvh] shrink-0 overflow-y-auto border-b border-indigo-200 bg-indigo-50/80 dark:border-indigo-800 dark:bg-slate-950">
+          <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 border-b border-indigo-700 bg-gradient-to-r from-slate-950 via-indigo-950 to-violet-900 px-4 py-3 text-white" role="toolbar" aria-label="Thao tác Test Script">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button onClick={() => validateScript.mutate()} disabled={validateScript.isPending}>
+                <Check className="h-4 w-4" />{validateScript.isPending ? 'Đang kiểm tra…' : 'Lưu & Validate'}
+              </Button>
+              {preview.status === 'Validated' && <Button variant="outline" className="border-indigo-400 bg-indigo-900 text-indigo-50 hover:bg-indigo-800 dark:border-indigo-400 dark:bg-indigo-900 dark:text-indigo-50" disabled={editorDirty || trialRun.isPending} onClick={() => trialRun.mutate()}>
+                <Play className="h-4 w-4" />Chạy thử
+              </Button>}
+              {canManage && preview.status === 'Validated' && <Button variant="outline" className="border-emerald-300 bg-emerald-100 text-emerald-950 hover:bg-emerald-200 disabled:border-indigo-500 disabled:bg-indigo-950 disabled:text-indigo-200 disabled:opacity-100 dark:border-emerald-400 dark:bg-emerald-100 dark:text-emerald-950" disabled={editorDirty || reviewScript.isPending || trialFor(preview)?.status !== 'Passed'} onClick={() => reviewScript.mutate({ status: 'Approved', reviewNote: 'Đã kiểm tra script và selector.' })}>
+                <ShieldCheck className="h-4 w-4" />Duyệt script
+              </Button>}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {canManage && ['Generated', 'Validated'].includes(preview.status) && <Button size="sm" variant="outline" className="border-rose-300/60 bg-rose-950 text-rose-100 hover:bg-rose-900 dark:border-rose-700 dark:bg-rose-950 dark:text-rose-100" onClick={() => { const note = window.prompt('Lý do từ chối script:'); if (note?.trim()) reviewScript.mutate({ status: 'Rejected', reviewNote: note }) }}><X className="h-3.5 w-3.5" />Từ chối</Button>}
+              <Button size="sm" variant="outline" className="border-indigo-400/50 bg-indigo-900 text-indigo-50 hover:bg-indigo-800 dark:border-indigo-500/70 dark:bg-indigo-900 dark:text-indigo-50" onClick={async () => { try { await navigator.clipboard.writeText(preview.code); toast.success('Đã sao chép script') } catch { toast.error('Trình duyệt không cho phép sao chép. Hãy chọn nội dung thủ công.') } }}><Copy className="h-3.5 w-3.5" />Sao chép</Button>
+              <Button size="sm" variant="outline" className="border-indigo-400/50 bg-indigo-900 text-indigo-50 hover:bg-indigo-800 dark:border-indigo-500/70 dark:bg-indigo-900 dark:text-indigo-50" onClick={() => download(preview)}><Download className="h-3.5 w-3.5" />Tải file</Button>
+              <Button size="sm" variant="outline" className="border-indigo-400/50 bg-indigo-900 text-indigo-50 hover:bg-indigo-800 dark:border-indigo-500/70 dark:bg-indigo-900 dark:text-indigo-50" onClick={closePreview}><X className="h-4 w-4" />Đóng</Button>
+            </div>
+          </div>
+          <div className="space-y-3 p-4">
+            <div className="flex flex-wrap items-center gap-2 text-indigo-950 dark:text-indigo-100">
+              <Code2 aria-hidden="true" className="h-5 w-5 shrink-0 text-violet-700 dark:text-violet-300" />
+              <h3 className="min-w-0 break-all text-lg font-bold">{preview.filename}</h3>
+              <Badge className="bg-indigo-200 text-indigo-950 dark:bg-indigo-800 dark:text-indigo-100">Revision {preview.revision || 1}</Badge>
+            </div>
+            <ScriptValidationSummary script={preview} dirty={editorDirty} />
+            {!editorDirty && (
+              <ScriptStatus compact script={{ ...preview, testCase: previewCase || preview.testCase }} />
+            )}
+            {preview.status === 'Validated' && <p className="rounded-lg border border-indigo-200 bg-indigo-100 px-3 py-2 text-sm text-indigo-950 dark:border-indigo-800 dark:bg-indigo-950 dark:text-indigo-100"><strong>Chạy thử</strong> · {trialFor(preview)?.status || 'Chưa chạy'}{canManage && trialFor(preview)?.status !== 'Passed' && ' · Cần chạy thử Passed để duyệt'}</p>}
+            {preview.generationSuggestions?.length > 0 && <details className="mt-2 rounded border p-2 text-xs"><summary>Gợi ý Test Case từ ảnh</summary><ul className="list-disc pl-5">{preview.generationSuggestions.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}{preview.generationNote && <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Lần sinh này chưa tạo được bước kiểm thử: {preview.generationNote}</p>}
+            {preview.reviewNote && <p className="mt-3 rounded-md bg-slate-100 p-2 text-sm dark:bg-slate-900">Nhận xét: {preview.reviewNote}</p>}
+          </div>
+        </header>
+        <ScriptPreviewWorkspace key={preview._id} script={preview} testCase={previewCase} dirty={editorDirty}
+          onValidate={() => validateScript.mutate()} onChange={(code) => { setEditorDirty(true); setPreview({ ...preview, code, status: 'Generated' }) }} />
+      </div></div>, document.body)}
       </>}
       {activeSection === 'runs' && <><div className="overflow-hidden rounded-xl border border-emerald-200 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/20"><div className="p-4"><div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]"><Select value={runEnvironment} onChange={(e) => setRunEnvironment(e.target.value)}><option value="">Chọn môi trường sẵn sàng</option>{(envs.data || []).filter((x) => x.status === 'Ready').map((x) => <option key={x._id} value={x._id}>{x.name} · {x.targetUrl}</option>)}</Select><Button disabled={!previewRunnable || !runEnvironment || runTest.isPending} onClick={() => runTest.mutate()}><Play className="h-4 w-4" />{previewRunnable ? `Chạy ${previewRunnable.engine} · revision ${previewRunnable.revision || 1}` : 'Chọn script đã duyệt ở tab Test Script'}</Button></div><p className="mt-3 text-sm text-slate-500">Playwright và Selenium có khung xem trình duyệt khi chạy trên web.</p><div className="mt-3 grid gap-3 rounded-lg border border-emerald-200/70 bg-white/60 p-3 md:grid-cols-2 dark:border-emerald-900 dark:bg-slate-950/20"><div className="flex flex-wrap items-center gap-3">{['chromium'].map((browser) => <label key={browser} className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={batchOptions.browsers.includes(browser)} onChange={(e) => setBatchOptions({ ...batchOptions, browsers: e.target.checked ? [...batchOptions.browsers, browser] : batchOptions.browsers.filter((item) => item !== browser) })} />{browser}</label>)}</div><Button disabled={!runEnvironment || !approvableSelected.length || !batchOptions.browsers.length || createBatch.isPending} onClick={() => createBatch.mutate()}><Workflow className="h-4 w-4" />{createBatch.isPending ? 'Đang tạo hàng đợi…' : `Chạy nhóm ${approvableSelected.length} script`}</Button></div><p className="mt-3 text-sm text-slate-600 dark:text-slate-300">Chọn Test Case tại tab <button type="button" className="font-semibold text-violet-600 hover:underline" onClick={() => setSection('scripts')}>Test Script</button>, sau đó quay lại đây để chạy theo nhóm.</p>{job.data && <div className="mt-3 flex items-center justify-between gap-3 rounded-md bg-emerald-100/60 px-3 py-2 text-sm dark:bg-emerald-950/30"><span>Job {job.data._id} · {job.data.executionTarget || 'Docker'} · {job.data.runnerMachine || 'đang chờ runner'}</span><span className="flex items-center gap-2"><Badge tone={job.data.status === 'Passed' ? 'green' : job.data.status === 'Failed' || job.data.status === 'Error' ? 'red' : 'amber'}>{job.data.status}</Badge>{['Queued', 'Preparing', 'Running', 'Collecting'].includes(job.data.status) && <Button size="sm" variant="outline" disabled={cancelRun.isPending} onClick={() => cancelRun.mutate()}><CircleStop className="h-3.5 w-3.5" />Dừng</Button>}</span></div>}</div></div>
       <AutomationRunHistory runs={runs.data || []} currentId={jobId} groupId={currentGroupId} onOpen={openRun} onRefresh={() => runs.refetch()} />

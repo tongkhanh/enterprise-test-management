@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { DocumentImportBatch, Requirement, UseCase, UserStory, TestPlan, TestCase, SystemProfile } = require('../models');
+const { DocumentImportBatch, Requirement, UseCase, UserStory, TestPlan, TestCase, SystemProfile, Bug, AutomationResult, UserStoryDocument, DesignMockup, Comment, DerivedTestBasis } = require('../models');
 const { AppError, assertObjectId, send } = require('../utils/http');
 const { assertProjectAccess } = require('../services/projectAccessService');
 
@@ -27,13 +27,29 @@ const rollbackImportBatch = async (req, res) => {
   if (!batch) throw new AppError('Lần nhập không tồn tại.', 404);
   await assertProjectAccess(req.user, batch.project, { manage: true });
   if (batch.status !== 'Completed') throw new AppError('Lần nhập này đã được hoàn tác hoặc ngừng áp dụng.', 409);
-  if (batch.purpose === 'Revision') throw new AppError('Tài liệu này thuộc lịch sử revision của Requirement.', 409);
-  if (batch.artifactType === 'UserStory') throw new AppError('Lần nhập User Story chưa hỗ trợ hoàn tác hàng loạt.', 409);
-  const Model = batch.artifactType === 'Requirement' ? Requirement : UseCase;
-  const artifacts = await Model.find({ _id: { $in: batch.createdArtifactIds } }).select('_id status');
+  if (batch.purpose === 'Revision') throw new AppError('Lần nhập này thuộc lịch sử revision và không thể hoàn tác theo đợt.', 409);
+  const isUserStory = batch.artifactType === 'UserStory';
+  const Model = batch.artifactType === 'Requirement' ? Requirement : batch.artifactType === 'UseCase' ? UseCase : UserStory;
+  const artifacts = await Model.find(isUserStory
+    ? { 'sourceDocument.importBatch': batch._id, source: 'ImportedDocument', project: batch.project }
+    : { _id: { $in: batch.createdArtifactIds } }).select('_id status approvalStatus sourceRevision');
   const ids = artifacts.map((item) => item._id);
   let referenceCount = 0;
-  if (batch.artifactType === 'Requirement' && ids.length) {
+  if (isUserStory && ids.length) {
+    const counts = await Promise.all([
+      UseCase.countDocuments({ userStories: { $in: ids } }),
+      TestPlan.countDocuments({ userStories: { $in: ids } }),
+      TestCase.countDocuments({ $or: [{ userStory: { $in: ids } }, { linkedUserStories: { $in: ids } }, { 'primaryTestBasis.basisType': 'UserStory', 'primaryTestBasis.basisId': { $in: ids } }] }),
+      SystemProfile.countDocuments({ 'workflow.testBasisSelection.userStories': { $in: ids } }),
+      Bug.countDocuments({ userStory: { $in: ids } }),
+      AutomationResult.countDocuments({ userStory: { $in: ids } }),
+      UserStoryDocument.countDocuments({ userStory: { $in: ids } }),
+      DesignMockup.countDocuments({ userStory: { $in: ids } }),
+      Comment.countDocuments({ entityType: 'UserStory', entityId: { $in: ids } }),
+      DerivedTestBasis.countDocuments({ $or: [{ sourceArtifacts: { $elemMatch: { artifactType: 'UserStory', artifactId: { $in: ids } } } }, { 'adoptedSource.artifactType': 'UserStory', 'adoptedSource.artifactId': { $in: ids } }] }),
+    ]);
+    referenceCount = counts.reduce((sum, value) => sum + value, 0);
+  } else if (batch.artifactType === 'Requirement' && ids.length) {
     const counts = await Promise.all([
       UseCase.countDocuments({ requirements: { $in: ids } }),
       UserStory.countDocuments({ $or: [{ parentRequirements: { $in: ids } }, { 'e2e.requirements': { $in: ids } }] }),
@@ -49,7 +65,9 @@ const rollbackImportBatch = async (req, res) => {
     ]);
     referenceCount = counts.reduce((sum, value) => sum + value, 0);
   }
-  const canDelete = referenceCount === 0 && artifacts.every((item) => item.status === 'Draft');
+  const canDelete = referenceCount === 0 && artifacts.every((item) => isUserStory
+    ? item.approvalStatus === 'Draft' && item.status === 'Backlog' && (item.sourceRevision || 1) === 1
+    : item.status === 'Draft');
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
@@ -62,7 +80,7 @@ const rollbackImportBatch = async (req, res) => {
         batch.status = 'RolledBack';
         batch.rollbackMode = 'Deleted';
       } else {
-        await Model.updateMany({ _id: { $in: ids } }, { $set: { status: 'Retired' } }, { session });
+        await Model.updateMany({ _id: { $in: ids } }, { $set: { status: isUserStory ? 'Cancelled' : 'Retired' } }, { session });
         batch.status = 'Retired';
         batch.rollbackMode = 'Retired';
       }
@@ -73,7 +91,7 @@ const rollbackImportBatch = async (req, res) => {
   } finally {
     await session.endSession();
   }
-  send(res, { batchId: batch._id, artifactCount: artifacts.length, referenceCount, mode: batch.rollbackMode }, 200, { message: canDelete ? `Đã hoàn tác và xóa ${artifacts.length} bản nháp chưa được tham chiếu.` : `Không thể xóa an toàn; đã chuyển ${artifacts.length} tài liệu sang Retired và giữ nguyên truy vết.` });
+  send(res, { batchId: batch._id, artifactCount: artifacts.length, referenceCount, mode: batch.rollbackMode }, 200, { message: canDelete ? `Đã hoàn tác và xóa ${artifacts.length} bản nháp chưa được tham chiếu.` : `Không thể xóa an toàn; đã chuyển ${artifacts.length} tài liệu sang ${isUserStory ? 'Cancelled' : 'Retired'} và giữ nguyên truy vết.` });
 };
 
 module.exports = { listImportBatches, getImportContext, rollbackImportBatch };

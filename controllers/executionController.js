@@ -538,7 +538,10 @@ const deletePlan = async (req, res) => { const item = await getById(TestPlan, re
 
 const listRuns = async (req, res) => {
   const projectIds = req.allowedProjectIds || await getAccessibleProjectIds(req.user);
-  const planIds = await TestPlan.find({ project: { $in: projectIds } }).distinct('_id');
+  const scopedProjects = req.query.project
+    ? projectIds.filter((id) => String(id) === req.query.project)
+    : projectIds;
+  const planIds = await TestPlan.find({ project: { $in: scopedProjects } }).distinct('_id');
   const result = await list(TestRun, req, { baseFilter: { testPlan: { $in: planIds } }, filters: ['testPlan', 'status', 'assignee'], searchFields: ['name', 'description'], populate: [{ path: 'testPlan', select: 'name project' }, { path: 'createdBy assignee', select: 'fullName' }] });
   send(res, result.data, 200, { pagination: result.pagination });
 };

@@ -11,7 +11,7 @@ async function requestBrowser(identity, method, path, body, options = {}) {
   } catch { throw new AppError('Dịch vụ Manual Browser chưa sẵn sàng. Kiểm tra Docker Compose.', 503); }
   if (!response.ok) {
     const message = await response.json().catch(() => ({}));
-    throw new AppError(message.error || 'Phiên Manual Browser không khả dụng.', [400, 403, 404, 409, 410, 429, 503].includes(response.status) ? response.status : 502);
+    throw new AppError(message.error || 'Phiên Manual Browser không khả dụng.', [400, 403, 404, 409, 410, 429, 503].includes(response.status) ? response.status : 502, message.details);
   }
   return response;
 }

@@ -120,6 +120,7 @@ export const workspaceApi = {
       })
       .then(data),
   createTeam: (body) => api.post("/teams", body).then(data),
+  invitationTeams: (project) => allPages("/teams", { project, isArchived: false }),
   updateTeam: (id, body) => api.patch(`/teams/${id}`, body).then(data),
   archiveTeam: (id) => api.delete(`/teams/${id}`).then(data),
   linkTeamToProject: (project, team) =>
@@ -229,6 +230,9 @@ export const agileApi = {
   applyCyclePlan: (body) => api.post("/cycle-planning/apply", body).then(data),
   suggestCycleRoadmap: (body) => api.post("/cycle-planning/roadmap/suggest", body).then(data),
   applyCycleRoadmap: (body) => api.post("/cycle-planning/roadmap/apply", body).then(data),
+  cycleProposals: (project, before) => api.get("/cycle-planning/proposals", { params: { project, before } }).then(data),
+  cycleAppliedHistory: (project, before) => api.get("/cycle-planning/applied-history", { params: { project, before } }).then(data),
+  cycleProposal: (project, id) => api.get(`/cycle-planning/proposals/${id}`, { params: { project } }).then(data),
   cycles: (project = "") =>
     api
       .get(`/cycles?limit=100${project ? `&project=${project}` : ""}`)
@@ -485,6 +489,7 @@ export const requirementApi = {
 };
 export const testCaseApi = {
   create: (body) => api.post('/test-cases', body).then(data),
+  get: (id) => api.get(`/test-cases/${id}`).then(data),
   list: (params = "limit=100") => api.get(`/test-cases?${params}`).then(data),
   listAll: (project) => allPages("/test-cases", { project }),
   exportMany: (testCaseIds, { systemProfileId, signal } = {}) =>
